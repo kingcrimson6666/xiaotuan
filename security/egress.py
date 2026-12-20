@@ -1,0 +1,206 @@
+"""Cloud network broker. Two peer-authenticated channels, no arbitrary CONNECT.
+
+The inference channel dials a single fixed host on 443. TLS, payloads and model
+credentials stay in the isolated inference credential service. The page channel accepts only catalogued
+public resources and returns bounded bytes. No user cookies, headers or bodies.
+"""
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import selectors
+import socket
+import socketserver
+import ssl
+import struct
+import threading
+import time
+
+from .contracts import SecurityError
+from .model_proxy import ProxyConfig, UPSTREAM_TIMEOUT, public_addresses
+from .peer_rpc import call, serve
+from .sources import MAX_RESPONSE, catalogue, fetch_bytes, resolve_source, source_digest
+
+READ_LIMIT = 768 * 1024
+HELLO = b"pa-inference-v1\n"
+
+
+def event(target, outcome, started):
+    # Only catalogue IDs, not paths, prompts, page contents or authentication data.
+    print(json.dumps({"route": target, "outcome": outcome,
+                      "elapsed_ms": int((time.monotonic()-started)*1000)}), flush=True)
+
+
+class PageChannel:
+    def __init__(self, path):
+        self.path = path
+
+    def __call__(self, entry):
+        q = {"source": entry.id, "digest": source_digest(entry), "url": entry.url}
+        result = call(self.path, q, limit=READ_LIMIT, timeout=22)
+        try:
+            blob = base64.b64decode(result["body"], validate=True)
+            if (0 < len(blob) <= MAX_RESPONSE and result["digest"] == q["digest"]
+                    and hashlib.sha256(blob).hexdigest() == result["sha"]):
+                return blob
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise SecurityError(503, "无法核对网页回执")
+
+
+def page_request(sources, req, *, fetch=fetch_bytes):
+    start = time.monotonic()
+    target, outcome = "public", "deny"
+    try:
+        if (type(req) is not dict or set(req) != {"source","digest","url"}
+                or not all(type(v) is str and len(v) <= 320 for v in req.values())):
+            raise SecurityError(403, "未登记的网络请求")
+        entry = resolve_source(sources, req["source"], req["url"])
+        if source_digest(entry) != req["digest"]:
+            raise SecurityError(403, "资料地址发生变化")
+        target, outcome = entry.id, "unavailable"
+        blob = fetch(entry)
+        if not 0 < len(blob) <= MAX_RESPONSE:
+            raise SecurityError(503, "公开网页大小异常")
+        outcome = "ok"
+        return {"body": base64.b64encode(blob).decode(), "digest": req["digest"],
+                "sha": hashlib.sha256(blob).hexdigest()}
+    finally:
+        event(target, outcome, start)
+
+
+def dial(host):
+    # Never resolve the hostname a second time between validation and connect.
+    options = public_addresses(host, 443)
+    for address in options[:3]:
+        try:
+            return socket.create_connection((address, 443), timeout=6)
+        except OSError:
+            continue
+    raise ConnectionError("registered model unavailable")
+
+
+def relay(local, upstream):
+    start = time.monotonic()
+    budget = {local: 4 << 20, upstream: 8 << 20}
+    local.settimeout(25)
+    upstream.settimeout(25)
+    with selectors.DefaultSelector() as poll:
+        poll.register(local, selectors.EVENT_READ, upstream)
+        poll.register(upstream, selectors.EVENT_READ, local)
+        while time.monotonic()-start < 155:
+            ready = poll.select(35)
+            if not ready:
+                raise TimeoutError()
+            for key, _ in ready:
+                chunk = key.fileobj.recv(65536)
+                if not chunk:
+                    return
+                budget[key.fileobj] -= len(chunk)
+                if budget[key.fileobj] < 0:
+                    raise ValueError("model transfer limit")
+                key.data.sendall(chunk)
+    raise TimeoutError()
+
+
+def inference_listener(path, proxy_uid, host, *, connect=dial):
+    class Listener(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+        request_queue_size = 12
+        slots = threading.BoundedSemaphore(8)
+
+        def verify_request(self, conn, address):
+            peer = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+            return peer == proxy_uid and self.slots.acquire(blocking=False)
+
+        def process_request_thread(self, *args):
+            try:
+                super().process_request_thread(*args)
+            finally:
+                self.slots.release()
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            started = time.monotonic()
+            verdict = "deny"
+            try:
+                self.request.settimeout(4)
+                with self.request.makefile("rb", buffering=0) as stream:
+                    handshake = stream.readline(len(HELLO)+1)
+                if handshake != HELLO:
+                    return
+                verdict = "unavailable"
+                with connect(host) as upstream:
+                    self.request.sendall(b"1")
+                    relay(self.request, upstream)
+                    verdict = "closed"
+            except (ValueError, TimeoutError, OSError):
+                return
+            finally:
+                event("inference", verdict, started)
+    return Listener(str(path), Handler)
+
+
+class InferenceConnection(http.client.HTTPSConnection):
+    def __init__(self, path, host):
+        super().__init__(host, 443, timeout=UPSTREAM_TIMEOUT, context=ssl.create_default_context())
+        self.path = path
+
+    def connect(self):
+        raw = socket.socket(socket.AF_UNIX)
+        try:
+            raw.settimeout(self.timeout)
+            raw.connect(str(self.path))
+            raw.sendall(HELLO)
+            if raw.recv(1) != b"1":
+                raise ConnectionError("network broker unavailable")
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def connector(path, expected):
+    def connect(host, port):
+        if host != expected or port != 443:
+            raise ValueError("unregistered inference destination")
+        return InferenceConnection(path, host)
+    return connect
+
+
+def main():
+    p = argparse.ArgumentParser()
+    for label in ("proxy", "source"):
+        p.add_argument("--" + label + "-uid", required=True, type=int)
+        p.add_argument("--" + label + "-socket", required=True, type=Path)
+    p.add_argument("--socket-gid", type=int, required=True)
+    p.add_argument("--catalogue", type=Path, required=True)
+    p.add_argument("--model-config", type=Path, required=True)
+    a = p.parse_args()
+    identities = {os.geteuid(), a.proxy_uid, a.source_uid}
+    if (len(identities) != 3 or min(*identities,a.socket_gid) <= 0
+            or not all(path.is_absolute() for path in (a.proxy_socket,a.source_socket,a.model_config,a.catalogue))):
+        p.error("separate identities and absolute paths required")
+    os.umask(0o077)
+    config = ProxyConfig(**json.loads(a.model_config.read_bytes()))
+    sources = catalogue(a.catalogue)
+    with serve(a.source_socket, {a.source_uid}, lambda req: page_request(sources, req),
+               limit=READ_LIMIT, parallel=2) as pages, \
+            inference_listener(a.proxy_socket, a.proxy_uid, config.host) as model:
+        for sock in (a.source_socket, a.proxy_socket):
+            os.chown(sock, -1, a.socket_gid)
+            os.chmod(sock, 0o660)
+        t = threading.Thread(target=model.serve_forever, daemon=True)
+        t.start()
+        try:
+            pages.serve_forever()
+        finally:
+            model.shutdown()
+            t.join(2)
+
+
+if __name__ == "__main__":
+    main()

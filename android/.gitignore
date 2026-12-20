@@ -1,0 +1,12 @@
+.gradle/
+**/build/
+.idea/
+*.iml
+.kotlin/
+*.jks
+*.keystore
+*.pem
+*.p12
+local.properties
+*.hprof
+enrollment/

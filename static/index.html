@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>小团 · Personal Agent</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/transfer.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a href="#content" class="skip">跳到会话内容</a>
+  <div id="startup" role="status">正在打开工作区…</div>
+  <section id="login" class="login" hidden aria-labelledby="login-title">
+    <form id="login-form" class="login-box">
+      <div class="brand"><i class="mark" aria-hidden="true"></i>小团</div>
+      <h1 id="login-title">登录工作区</h1>
+      <label for="token">访问令牌</label>
+      <input id="token" type="password" autocomplete="current-password" required>
+      <p id="login-error" role="alert"></p>
+      <button type="submit" class="primary">登录</button>
+    </form>
+  </section>
+  <div id="shell" class="shell" hidden>
+    <aside id="sidebar" aria-label="会话目录">
+      <div class="brand"><i class="mark" aria-hidden="true"></i>小团<button id="close-nav" class="mobile" type="button">收起</button></div>
+      <nav aria-label="会话">
+        <div id="main-link"></div>
+        <div id="assistant-nav"><button type="button">我的记忆</button><button type="button">事项与目标</button><button type="button">今日简报</button></div>
+        <button id="security-open" type="button" hidden>审批与活动</button>
+        <button id="create" type="button"><span aria-hidden="true">＋</span> 新建二级会话</button>
+        <section id="pinned" hidden><div class="nav-heading"><h2>已置顶</h2></div><div id="pinned-list"></div></section>
+        <div class="nav-heading"><h2>最近会话</h2></div>
+        <div id="active-list"></div>
+        <details id="directory"><summary>全部会话</summary>
+          <input id="search" type="search" aria-label="搜索标题或消息" placeholder="搜索标题或消息">
+          <div id="matches"></div><button type="button" id="more" hidden>加载更多</button>
+        </details>
+        <details id="archives"><summary>已归档 <span id="archive-count"></span></summary><div id="archive-list"></div></details>
+      </nav>
+      <div class="side-footer"><span id="connection" role="status">正在连接</span><button type="button" id="logout">退出登录</button></div>
+    </aside>
+    <button type="button" id="backdrop" tabindex="-1" aria-label="关闭会话目录" hidden></button>
+    <main id="content" tabindex="-1">
+      <header>
+        <button id="open-nav" class="mobile" aria-controls="sidebar" aria-expanded="false" type="button">会话目录</button>
+        <div class="head-title"><h1 id="title">主会话</h1><span id="archived-tag" hidden>已归档</span></div>
+        <div id="manage"></div>
+      </header>
+      <div id="security-notice" class="security-notice" role="region" aria-label="待审批动作" hidden>
+        <span id="security-count" role="status"></span><button id="security-review" type="button">查看待审批</button>
+      </div>
+      <div id="history" tabindex="0" aria-label="会话历史">
+        <div class="column"><section id="source-panel" hidden aria-label="来源原文"></section><div id="timeline"></div></div>
+      </div>
+      <div class="dock"><div class="column">
+        <div id="notice" role="status"></div>
+        <form id="composer">
+          <div id="work-choice" hidden></div>
+          <input id="work-page" class="pa-page-url" hidden maxlength="320" aria-label="指定公开页面" spellcheck="false" autocomplete="off">
+          <div id="destination"></div>
+          <label class="sr-only" for="message">消息正文</label>
+          <textarea id="message" rows="2" placeholder="输入消息…" required></textarea>
+          <div class="composer-bottom">
+            <button id="work-choose" type="button" hidden aria-label="添加任务文件" title="添加文件 · TXT、Markdown、CSV">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m20 11-8 8a6 6 0 0 1-8.5-8.5L12 2a4 4 0 0 1 5.7 5.7l-8.5 8.5a2 2 0 0 1-2.8-2.8l7.5-7.5"/></svg>
+            </button>
+            <input type="file" id="work-file" accept=".txt,.md,.csv" hidden>
+            <button id="work-library" type="button" hidden aria-haspopup="dialog" title="使用之前的文件或报告">工作区</button>
+            <select id="work-source" aria-label="本次核对的公开资料" hidden></select>
+            <div id="delivery"></div><button type="submit" class="primary" id="send" aria-label="发送" title="发送"><span aria-hidden="true">↑</span></button>
+          </div>
+        </form>
+        <div id="readonly" hidden>此会话已归档。恢复会话后可以继续发送消息。 <button type="button" id="restore">恢复会话</button></div>
+      </div></div>
+    </main>
+  </div>
+  <dialog id="assistant-panel" aria-labelledby="assistant-title">
+    <div class="card-head"><h2 id="assistant-title"></h2><button type="button" id="assistant-close">关闭</button></div>
+    <div id="assistant-error" role="alert"></div><div id="assistant-list"></div>
+  </dialog>
+  <dialog id="security-panel" class="security-dialog" aria-labelledby="security-title">
+    <div class="card-head"><h2 id="security-title">审批与活动</h2><button id="security-close" type="button">关闭审批与活动</button></div>
+    <p id="security-error" role="alert"></p>
+    <section aria-labelledby="security-approvals-title"><h3 id="security-approvals-title">审批记录</h3><div id="security-list"></div><button id="security-more-approvals" type="button" hidden>加载更多审批</button></section>
+    <details id="security-draft"><summary>起草模拟邮件</summary>
+      <form id="security-proposal" class="security-form">
+        <p class="hint">模拟邮件只写入测试回执。</p>
+        <div class="security-mail-fields"></div>
+        <label for="security-source">关联个人事项（可选）</label>
+        <select id="security-source" name="source_item_id" aria-describedby="security-source-status"><option value="">不关联事项</option></select>
+        <p id="security-source-status" class="hint" role="status" hidden></p>
+        <button id="security-source-retry" type="button" hidden>重试读取个人事项</button>
+        <button type="submit" class="primary">提交模拟审批</button>
+      </form>
+    </details>
+    <section aria-labelledby="security-activity-title"><h3 id="security-activity-title">活动记录</h3><div id="security-activity"></div><button id="security-more-activity" type="button" hidden>加载更多活动</button></section>
+    <button id="security-toggle" type="button" hidden></button>
+    <section id="security-access" aria-labelledby="security-access-title" hidden><h3 id="security-access-title">设备与连接器</h3><div id="security-access-list"></div></section>
+  </dialog>
+  <dialog id="security-detail" class="security-dialog" aria-labelledby="security-detail-title">
+    <div class="card-head"><h2 id="security-detail-title">审阅模拟邮件</h2><button id="security-return" type="button">返回审批记录</button></div>
+    <div id="security-preview"></div><p id="security-detail-error" role="alert"></p>
+    <div class="dialog-footer">
+      <button id="security-edit" type="button" hidden>编辑草稿</button>
+      <div id="security-decision" hidden>
+        <button id="security-reject" type="button">拒绝</button><button id="security-approve" class="primary" type="button">批准一次</button>
+      </div>
+    </div>
+    <form id="security-revision" class="security-form" hidden>
+      <p class="hint">提交修订后，原草稿失效，新草稿需要重新审批。</p>
+      <div class="security-mail-fields"></div>
+      <div class="dialog-footer">
+        <button id="security-edit-cancel" type="button">取消编辑</button>
+        <button type="submit" class="primary">提交修订审批</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="security-control" class="security-dialog" aria-labelledby="security-control-title" aria-describedby="security-control-description">
+    <div class="card-head"><h2 id="security-control-title"></h2></div>
+    <p id="security-control-description"></p>
+    <p id="security-control-error" role="alert"></p>
+    <div class="dialog-footer"><button id="security-control-cancel" type="button" autofocus>取消</button><button id="security-control-confirm" class="primary" type="button"></button></div>
+  </dialog>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="action-form"><h2 id="dialog-title"></h2><div id="fields"></div><div id="dialog-error" role="alert"></div><div class="dialog-footer"><button type="button" id="cancel">取消</button><button class="primary" type="submit" id="save">保存</button></div></form>
+  </dialog>
+  <template id="security-mail-fields">
+    <label>收件人<input name="recipient" type="email" maxlength="254" required></label>
+    <label>主题<input name="subject" maxlength="300" required></label>
+    <label>正文<textarea name="body" maxlength="16000" required></textarea></label>
+    <label>用途<input name="purpose" maxlength="500" required></label>
+  </template>
+</body>
+</html>

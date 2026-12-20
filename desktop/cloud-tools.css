@@ -1,0 +1,83 @@
+/* Tool pages use the same readable column, typography and palette as the assistant. */
+[data-xiaotuan] .xt-more [aria-current="page"] { color: var(--xt-ink); background: var(--xt-active); }
+[data-xiaotuan] .xt-tools .pa-simple-head { margin-bottom: 1.3rem; }
+[data-xiaotuan] .xt-tools .xt-tool-refresh {
+  display: grid; place-items: center; padding: 0; width: 2rem; height: 2rem;
+  background: transparent; color: var(--xt-muted); border: 0; border-radius: .55rem;
+}
+.xt-tool-group { min-width: 0; margin: 1.6rem 0 2.1rem; }
+[data-xiaotuan] .xt-tools .xt-tool-group > h2 {
+  margin-bottom: .4rem; font-size: .82rem; color: var(--xt-muted); font-weight: 500;
+}
+.xt-tool-row {
+  width: calc(100% + 1.25rem); margin-inline: -.625rem; min-width: 0;
+  display: flex; align-items: center; text-align: left; gap: .9rem;
+  padding: .88rem .625rem; border-radius: .75rem; line-height: 1.5;
+}
+button.xt-tool-row:hover, button.xt-tool-row:focus-visible { background: var(--xt-hover); }
+.xt-tool-icon {
+  display: grid; place-items: center; flex: none; width: 2.35rem; height: 2.35rem;
+  border-radius: .72rem; color: var(--xt-text); background: var(--xt-bubble);
+}
+.xt-tool-copy { display: grid; gap: .15rem; min-width: 0; flex: 1; }
+.xt-tool-copy strong { font-weight: 550; font-size: .94rem; }
+.xt-tool-detail, .xt-tool-row > svg, .xt-report-meta {
+  flex: none; font-size: .78rem; color: var(--xt-muted); font-variant-numeric: tabular-nums;
+}
+.xt-tool-copy > span, .xt-tool-empty p, .xt-tool-caption, .xt-tool-footnote {
+  font-size: .84rem; line-height: 1.6; color: var(--xt-muted);
+}
+.xt-tools header + .xt-tool-caption { margin-top: -.85rem; }
+.xt-tool-group .xt-tool-caption { padding-block: .7rem; }
+.xt-tool-footnote { margin-top: .65rem; font-size: .8rem; }
+.xt-tool-text, .xt-tool-action { display: inline-flex; align-items: center; gap: .3rem; font-size: .82rem; }
+.xt-tool-text { color: var(--xt-ink); margin-inline: .2rem; }
+.xt-tool-text:hover { text-decoration: underline; text-underline-offset: .19rem; }
+.xt-tool-action {
+  margin-top: .8rem; padding: .45rem .82rem; min-height: 2rem; border: 1px solid var(--xt-outline);
+  border-radius: 99px; font-weight: 500;
+}
+.xt-tool-action:hover { background: var(--xt-hover); }
+.xt-tool-problem { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; color: var(--xt-muted); }
+.xt-tool-problem button { text-decoration: underline; }
+.xt-tool-empty { display: grid; justify-items: center; text-align: center; gap: .48rem; padding: 12cqi 0 4rem; }
+.xt-tool-empty > svg { margin-bottom: .45rem; color: var(--xt-muted); }
+.xt-tools .pa-schedule label { padding-block: .9rem; border-bottom: 1px solid var(--xt-rule); }
+.xt-tools .pa-schedule select { min-width: 5.8rem; padding-inline: .5rem; }
+.xt-report { min-width: 0; padding-block: 1rem; border-bottom: 1px solid var(--xt-rule); }
+.xt-report .pa-output, .xt-report-meta { display: flex; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; }
+.xt-report .pa-output { margin: 0; justify-content: space-between; }
+.xt-report .pa-output > button {
+  padding: .35rem .5rem; margin-left: -.5rem; font-weight: 530; font-size: .91rem; border: 0; max-width: 100%;
+}
+.xt-report .pa-output > button:hover { background: var(--xt-hover); }
+.xt-report .pa-output > button > svg, .xt-report .pa-output small { flex: none; color: var(--xt-muted); }
+.xt-report .pa-output > button span { max-width: 55cqi; text-align: left; }
+.xt-report .pa-output .pa-propose { margin: 0; }
+.xt-report .pa-propose summary { font-size: .8rem; color: var(--xt-text); }
+.xt-report .pa-propose[open] { flex-basis: 100%; }
+.xt-report .pa-propose button { margin-block: .3rem; }
+.xt-report-meta { margin: .25rem 0 0 1.625rem; }
+.xt-report-meta button { font-size: .78rem; color: var(--xt-muted); }
+@container pa-desk (max-width: 29rem) {
+  .xt-tool-row { gap: .65rem; }
+  .xt-tool-detail { max-width: 5.4rem; text-align: right; font-size: .73rem; }
+  .xt-tool-row > svg { display: none; }
+  .xt-tool-icon { width: 2rem; height: 2rem; }
+  .xt-report .pa-output > button span { max-width: 48cqi; }
+  .xt-report-meta { margin-left: 0; }
+}
+@container pa-desk (max-width: 19rem) {
+  .xt-tool-icon { display: none; }
+  .xt-tools .pa-schedule label { flex-wrap: wrap; }
+}
+
+@media (max-height: 670px) {
+  [data-xiaotuan] [data-tour="sessions-sidebar"]:has(.xt-more [aria-expanded="true"]) {
+    --xt-nav-height: clamp(1.65rem, 4.95vh, 1.95rem);
+    & .xt-more { gap: 1px; }
+    & .pa-sidebar-nav { gap: 1px; }
+    & [data-pa-native-state] { min-height: 4.5rem; }
+    & .xt-account { height: 2.15rem; margin-block: .18rem; }
+  }
+}

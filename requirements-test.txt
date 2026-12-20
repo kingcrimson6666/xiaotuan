@@ -1,0 +1,9 @@
+# Offline suite, optional device lab and cross-repository integration.
+# The scripted demo runs with the Python standard library alone.
+aiohttp==3.14.5
+async-timeout==5.0.1 ; python_version < "3.11"
+cryptography==51.0.1
+PyJWT==2.15.1
+PyYAML>=6.0,<7
+websockets>=12,<17
+ruff==0.17.8

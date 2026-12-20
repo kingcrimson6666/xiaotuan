@@ -1,0 +1,139 @@
+"""Single-purpose model credential holder. Its protocol has no credential read RPC."""
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import time
+
+from .contracts import SecurityError
+from .model_failure import ModelRejection, NOTICES, check_provider
+from .egress import connector
+from .model_proxy import (_CREDENTIAL, MAX_REQUEST, MAX_RESPONSE, STREAM_TIMEOUT, ProxyConfig,
+                          ROUTE, _validated_body)
+from .peer_rpc import call, run
+from .tool_protocol import strict_loads
+
+WIRE_LIMIT = 6 << 20
+
+
+def decode(value, limit):
+    if type(value) is not str or not 1 <= len(value) <= 4*((limit+2)//3):
+        raise ValueError()
+    data = base64.b64decode(value, validate=True)
+    if not 0 < len(data) <= limit:
+        raise ValueError()
+    return data
+
+
+class CredentialTransport:
+    """Only the local authenticated model proxy can ask for a completion."""
+    def __init__(self, config, secret, network):
+        if not _CREDENTIAL.fullmatch(secret):
+            raise ValueError("invalid inference credential")
+        self.config, self.secret, self.network = config, secret, network
+
+    def validate(self, req):
+        if type(req) is not dict or set(req) != {"completion"}:
+            raise ValueError()
+        packet = decode(req["completion"], MAX_REQUEST*2)
+        if self.secret.encode("ascii") in packet:
+            raise ValueError()
+        data = strict_loads(packet)
+        if type(data) is not dict:
+            raise ValueError()
+        if "thinking" in data:
+            if not data.get("tools") or data.pop("thinking") != {"type":"disabled"}:
+                raise ValueError()
+        canonical = _validated_body(data, self.config.model, allowed_tools=self.config.allowed_tools)
+        if strict_loads(canonical) != strict_loads(packet):
+            raise ValueError()
+        return packet, data.get("stream", False)
+
+    def __call__(self, request):
+        try:
+            packet, stream = self.validate(request)
+        except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
+            raise SecurityError(403, "模型请求未通过核对") from None
+        content_type = "text/event-stream" if stream else "application/json"
+        conn = None
+        try:
+            conn = self.network(self.config.host, 443)
+            conn.request("POST", ROUTE, body=packet, headers={
+                "Content-Type":"application/json", "Accept":content_type, "Accept-Encoding":"identity",
+                "Authorization":"Bearer "+self.secret})
+            resp = conn.getresponse()
+            check_provider(resp, stream=stream)
+            if (resp.status != 200 or resp.getheader("Location") or
+                    resp.getheader("Content-Type","").partition(";")[0].strip().lower() != content_type or
+                    resp.getheader("Content-Encoding","identity").lower() != "identity"):
+                raise ValueError()
+            buf = bytearray()
+            deadline = time.monotonic() + STREAM_TIMEOUT
+            while time.monotonic() < deadline:
+                part = resp.read1(8192)
+                if not part:
+                    break
+                buf.extend(part)
+                if len(buf)>MAX_RESPONSE:
+                    raise ValueError()
+            else:
+                raise TimeoutError()
+            if (not buf or self.secret.encode("ascii") in buf or
+                    getattr(resp, "length", None) not in (None,0)):
+                raise ValueError()
+            return {"request_sha":hashlib.sha256(packet).hexdigest(),
+                    "reply":base64.b64encode(buf).decode("ascii")}
+        except ModelRejection as rejection:
+            # The shared peer RPC intentionally coarsens all exceptions. This
+            # closed completion variant stays bound to the exact request.
+            return {"request_sha":hashlib.sha256(packet).hexdigest(), "failure":rejection.code}
+        except (OSError, ValueError, http.client.HTTPException):
+            raise SecurityError(503,"上游模型不可用") from None
+        finally:
+            if conn is not None:
+                conn.close()
+
+
+class CompletionClient:
+    def __init__(self, path):
+        self.path=path
+
+    def __call__(self, body):
+        req = {"completion":base64.b64encode(body).decode("ascii")}
+        result = call(self.path, req, limit=WIRE_LIMIT, timeout=STREAM_TIMEOUT+30)
+        if type(result) is not dict or result.get("request_sha") != hashlib.sha256(body).hexdigest():
+            raise SecurityError(503,"模型返回与请求不匹配")
+        if (set(result) == {"request_sha", "failure"} and isinstance(result["failure"], str)
+                and result["failure"] in NOTICES):
+            raise ModelRejection(result["failure"])
+        if set(result) != {"request_sha", "reply"}:
+            raise SecurityError(503,"模型返回与请求不匹配")
+        return decode(result["reply"],MAX_RESPONSE)
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--config",type=Path,required=True)
+    p.add_argument("--proxy-uid",type=int,required=True)
+    p.add_argument("--socket",type=Path,required=True)
+    p.add_argument("--socket-gid",type=int,required=True)
+    p.add_argument("--egress-socket",type=Path,required=True)
+    a=p.parse_args()
+    if not a.config.is_absolute() or not a.egress_socket.is_absolute():
+        p.error("absolute paths required")
+    try:
+        config=ProxyConfig(**json.loads(a.config.read_bytes()))
+        path=Path(os.environ["CREDENTIALS_DIRECTORY"])/"model_key"
+        with path.open(encoding="ascii") as src:
+            secret=src.read(514).strip()
+        broker=CredentialTransport(config,secret,connector(a.egress_socket,config.host))
+    except (KeyError, OSError, ValueError, TypeError):
+        raise SystemExit("model service not configured") from None
+    run(a.socket,{a.proxy_uid},a.socket_gid,broker,limit=WIRE_LIMIT,parallel=6)
+
+
+if __name__=="__main__":
+    main()

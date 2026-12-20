@@ -1,0 +1,56 @@
+name: Xiaotuan checks
+
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Standard-library demo
+        run: python -S -B demo.py --check
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements-test.txt
+          npm ci --ignore-scripts
+      - name: Python suite and desktop adapter
+        run: |
+          python -m ruff check .
+          python -B -m unittest discover -s tests -p 'test_*.py'
+          npm test
+      - name: Browser flows with synthetic data
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          python -B -S tests/ui/demo_browser.py
+          python -B -S tests/ui/local_http.py
+          npm run test:ui
+          python -B -S tests/ui/safe_work.py
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check wrapper and build debug and instrumentation packages
+        working-directory: android
+        run: |
+          echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check -
+          bash gradlew --no-daemon :core:test :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug

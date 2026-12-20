@@ -1,0 +1,938 @@
+--- a/index.html
++++ b/index.html
+@@ -1,14 +1,14 @@
+ <!doctype html>
+-<html lang="en">
++<html lang="zh-CN" data-xiaotuan>
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <meta name="color-scheme" content="light dark" />
+     <meta name="theme-color" content="#0a0a0a" />
+-    <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
+-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+-    <link rel="shortcut icon" href="/apple-touch-icon.png" />
+-    <title>Hermes</title>
++    <link rel="icon" type="image/png" sizes="256x256" href="/xiaotuan.png" />
++    <link rel="apple-touch-icon" sizes="256x256" href="/xiaotuan.png" />
++    <link rel="shortcut icon" href="/xiaotuan.png" />
++    <title>小团</title>
+     <script>
+       // Pre-paint the themed background before the app bundle loads. Without
+       // this, the first frame (which is what `ready-to-show` waits for) is the
+--- a/src/app/chat/sidebar/index.tsx
++++ b/src/app/chat/sidebar/index.tsx
+@@ -3,11 +3,14 @@
+ import { useStore } from '@nanostores/react'
+ import type * as React from 'react'
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+-import { useLocation } from 'react-router'
++import { ChevronDown, LayoutGrid, Settings, SquarePen } from 'lucide-react'
++import { useLocation, useNavigate } from 'react-router'
+
+ import { PlatformAvatar } from '@/app/messaging/platform-icon'
+ import { Button } from '@/components/ui/button'
+ import { Codicon } from '@/components/ui/codicon'
++import { restrictedCloudRelay } from '@/app/cloud-relay'
++import { $workspaceSearch } from '@/app/cloud-search-state'
+ import { $directory, CloudSidebar } from '@/app/cloud-inbox'
+ import { Slot as ContribSlot } from '@/contrib/react/slot'
+ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
+@@ -147,6 +150,7 @@
+   CAPABILITIES_ROUTE,
+   CRON_ROUTE,
+   MESSAGING_ROUTE,
++  SETTINGS_ROUTE,
+   SIDEBAR_NAV_AREA,
+   type SidebarNavContribution
+ } from '../../routes'
+@@ -414,6 +418,12 @@
+   const { t } = useI18n()
+   const s = t.sidebar
+   const { pathname } = useLocation()
++  const navigate = useNavigate()
++  const [toolsOpen, setToolsOpen] = useState(false)
++  useEffect(() => {
++    // Also reveal a tool reached through a shortcut, a deep link or history.
++    if (SIDEBAR_NAV.some(item => item.id !== 'new-session' && item.route === pathname)) setToolsOpen(true)
++  }, [pathname])
+   // Contributed nav rows (plugins pairing a page with a sidebar entry) render
+   // below the built-ins with the same chrome; active = at their route.
+   const navContributions = useContributions(SIDEBAR_NAV_AREA)
+@@ -563,7 +573,10 @@
+
+   // Hotkey (session.focusSearch) → focus the field once it's mounted.
+   useEffect(() => {
+-    const onFocus = () => searchInputRef.current?.focus({ preventScroll: true })
++    const onFocus = () => {
++      if (restrictedCloudRelay()) $workspaceSearch.set(true)
++      else searchInputRef.current?.focus({ preventScroll: true })
++    }
+
+     window.addEventListener(SESSION_SEARCH_FOCUS_EVENT, onFocus)
+
+@@ -1568,6 +1581,141 @@
+       })
+     )
+
++  // Plugin contributions keep the visibility and placement they register.
++  // Only the stock tools share the disclosure, never extension routes.
++  const isStockTool = (item: SidebarNavItem) => item.id !== 'new-session' && SIDEBAR_NAV.some(row => row.id === item.id)
++  const toolItems = navItems.filter(isStockTool)
++  const renderAction = (item: (typeof navItems)[number]) => {
++    const isInteractive = Boolean(item.action) || Boolean(item.route)
++
++    const active =
++      (item.id === 'capabilities' && currentView === 'capabilities') ||
++      (item.id === 'messaging' && currentView === 'messaging') ||
++      (item.id === 'artifacts' && currentView === 'artifacts') ||
++      (item.id === 'cron' && currentView === 'cron') ||
++      // Contributed rows light up at their own route.
++      (currentView === 'extension' && Boolean(item.route) && pathname === item.route)
++
++    const isNewSession = item.id === 'new-session'
++
++    const button = (
++      <SidebarMenuButton
++        aria-disabled={!isInteractive}
++        aria-current={active ? 'page' : undefined}
++        className={cn(
++          // no-drag: these rows sit directly under the titlebar's
++          // [-webkit-app-region:drag] strips (app-shell.tsx), with only
++          // 6px of clearance. Drag regions win hit-testing over DOM
++          // (pointer-events can't override), and on Linux/WSLg the
++          // resolved region has been observed to swallow clicks on the
++          // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
++          // thread.tsx.
++          'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
++          active &&
++            'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
++          !isInteractive &&
++            'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
++        )}
++        // A tip anchored to the label points at the end of the
++        // word; the row is what it's actually about.
++        data-tip-region=""
++        onClick={() => {
++          // A plain new session lands in whatever profile the live
++          // gateway is on (= the active switcher context). null →
++          // no swap. The switcher header is the single place to
++          // change which profile that is.
++          if (isNewSession) {
++            $newChatProfile.set(null)
++          }
++
++          if (item.keybindActionId) {
++            recordAction(item.keybindActionId, 'click')
++          }
++
++          onNavigate(item)
++        }}
++        onPointerDown={event => {
++          // The "New session" row is a drag source too: drag it onto
++          // a chat zone's tab strip / edge / center to create the
++          // session exactly there (stack / split). The pointer drag
++          // session owns the gesture — a sub-threshold release falls
++          // through to the onClick above (ordinary new session), and
++          // an engaged drag suppresses that click so it never
++          // double-creates. The create callback sets $newChatProfile
++          // itself (the suppressed click can't), so a dragged new
++          // session lands in the same profile a click would.
++          if (!isNewSession) {
++            return
++          }
++
++          startNewSessionDrag(placement => {
++            $newChatProfile.set(null)
++            onNewSessionSplit(placement.dir, { anchor: placement.anchor, before: placement.before })
++          }, event)
++        }}
++        tooltip={
++          item.keybindActionId
++            ? {
++                children: (
++                  <TipKeybindLabel actionId={item.keybindActionId} text={s.nav[item.id] ?? item.label} />
++                )
++              }
++            : (s.nav[item.id] ?? item.label)
++        }
++        type="button"
++      >
++        {isNewSession ? <SquarePen size={17} strokeWidth={1.7} aria-hidden="true" /> :
++          <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />}
++        {/* Shrink-to-fit, not flex-1: the label carries the row's
++            `data-tour` handle, and anything anchored to it should
++            land at the end of the WORD, not out at the sidebar's
++            edge. Still truncates — `min-w-0` lets it shrink past
++            its content when the rail is narrow — and the trailing
++            chip's `ml-auto` was already doing the pushing that
++            `flex-1` looked like it was for.
++            Its own `sidebar-nav-` namespace: the overlay nav owns
++            `nav-<id>`, and both are on screen with Settings open. */}
++        <span className="min-w-0 truncate" data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
++          {s.nav[item.id] ?? item.label}
++        </span>
++        {isNewSession && (
++          <KbdGroup
++            className={cn('ml-auto opacity-55', newSessionKbdFlash && 'opacity-100!')}
++            keys={newSessionKbd}
++            size="sm"
++          />
++        )}
++      </SidebarMenuButton>
++    )
++
++    // New session + route-backed pages can open in a split —
++    // right-click for the directional "Open in split" submenu.
++    return (
++      <SidebarMenuItem key={item.id}>
++        {isNewSession || item.route ? (
++          <ContextMenu>
++            <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
++            <ContextMenuContent aria-label={s.nav[item.id] ?? item.label}>
++              <SplitSubmenu
++                kit={CONTEXT_SPLIT_KIT}
++                label={s.row.openInSplit}
++                onSplit={dir => {
++                  if (isNewSession) {
++                    onNewSessionSplit(dir)
++                  } else if (item.route) {
++                    openRouteTile(item.route, dir)
++                  }
++                }}
++              />
++            </ContextMenuContent>
++          </ContextMenu>
++        ) : (
++          button
++        )}
++      </SidebarMenuItem>
++    )
++  }
++
+   return (
+     <Sidebar
+       className={cn(
+@@ -1583,156 +1731,41 @@
+       data-tour="sessions-sidebar"
+     >
+       <SidebarContent className="gap-0 overflow-hidden bg-transparent px-2.5">
+-        <SidebarGroup className="shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]">
++        <SidebarGroup className="xt-new shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]">
+           <SidebarGroupContent>
+             <SidebarMenu className="gap-px">
+-              {navItems.map(item => {
+-                const isInteractive = Boolean(item.action) || Boolean(item.route)
+-
+-                const active =
+-                  (item.id === 'capabilities' && currentView === 'capabilities') ||
+-                  (item.id === 'messaging' && currentView === 'messaging') ||
+-                  (item.id === 'artifacts' && currentView === 'artifacts') ||
+-                  (item.id === 'cron' && currentView === 'cron') ||
+-                  // Contributed rows light up at their own route.
+-                  (currentView === 'extension' && Boolean(item.route) && pathname === item.route)
+-
+-                const isNewSession = item.id === 'new-session'
+-
+-                const button = (
+-                  <SidebarMenuButton
+-                    aria-disabled={!isInteractive}
+-                    className={cn(
+-                      // no-drag: these rows sit directly under the titlebar's
+-                      // [-webkit-app-region:drag] strips (app-shell.tsx), with only
+-                      // 6px of clearance. Drag regions win hit-testing over DOM
+-                      // (pointer-events can't override), and on Linux/WSLg the
+-                      // resolved region has been observed to swallow clicks on the
+-                      // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
+-                      // thread.tsx.
+-                      'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
+-                      active &&
+-                        'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
+-                      !isInteractive &&
+-                        'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
+-                    )}
+-                    // A tip anchored to the label points at the end of the
+-                    // word; the row is what it's actually about.
+-                    data-tip-region=""
+-                    onClick={() => {
+-                      // A plain new session lands in whatever profile the live
+-                      // gateway is on (= the active switcher context). null →
+-                      // no swap. The switcher header is the single place to
+-                      // change which profile that is.
+-                      if (isNewSession) {
+-                        $newChatProfile.set(null)
+-                      }
+-
+-                      if (item.keybindActionId) {
+-                        recordAction(item.keybindActionId, 'click')
+-                      }
+-
+-                      onNavigate(item)
+-                    }}
+-                    onPointerDown={event => {
+-                      // The "New session" row is a drag source too: drag it onto
+-                      // a chat zone's tab strip / edge / center to create the
+-                      // session exactly there (stack / split). The pointer drag
+-                      // session owns the gesture — a sub-threshold release falls
+-                      // through to the onClick above (ordinary new session), and
+-                      // an engaged drag suppresses that click so it never
+-                      // double-creates. The create callback sets $newChatProfile
+-                      // itself (the suppressed click can't), so a dragged new
+-                      // session lands in the same profile a click would.
+-                      if (!isNewSession) {
+-                        return
+-                      }
+-
+-                      startNewSessionDrag(placement => {
+-                        $newChatProfile.set(null)
+-                        onNewSessionSplit(placement.dir, { anchor: placement.anchor, before: placement.before })
+-                      }, event)
+-                    }}
+-                    tooltip={
+-                      item.keybindActionId
+-                        ? {
+-                            children: (
+-                              <TipKeybindLabel actionId={item.keybindActionId} text={s.nav[item.id] ?? item.label} />
+-                            )
+-                          }
+-                        : (s.nav[item.id] ?? item.label)
+-                    }
+-                    type="button"
+-                  >
+-                    <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
+-                    {/* Shrink-to-fit, not flex-1: the label carries the row's
+-                        `data-tour` handle, and anything anchored to it should
+-                        land at the end of the WORD, not out at the sidebar's
+-                        edge. Still truncates — `min-w-0` lets it shrink past
+-                        its content when the rail is narrow — and the trailing
+-                        chip's `ml-auto` was already doing the pushing that
+-                        `flex-1` looked like it was for.
+-                        Its own `sidebar-nav-` namespace: the overlay nav owns
+-                        `nav-<id>`, and both are on screen with Settings open. */}
+-                    <span className="min-w-0 truncate" data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
+-                      {s.nav[item.id] ?? item.label}
+-                    </span>
+-                    {isNewSession && (
+-                      <KbdGroup
+-                        className={cn('ml-auto opacity-55', newSessionKbdFlash && 'opacity-100!')}
+-                        keys={newSessionKbd}
+-                        size="sm"
+-                      />
+-                    )}
+-                  </SidebarMenuButton>
+-                )
+-
+-                // New session + route-backed pages can open in a split —
+-                // right-click for the directional "Open in split" submenu.
+-                return (
+-                  <SidebarMenuItem key={item.id}>
+-                    {isNewSession || item.route ? (
+-                      <ContextMenu>
+-                        <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
+-                        <ContextMenuContent aria-label={s.nav[item.id] ?? item.label}>
+-                          <SplitSubmenu
+-                            kit={CONTEXT_SPLIT_KIT}
+-                            label={s.row.openInSplit}
+-                            onSplit={dir => {
+-                              if (isNewSession) {
+-                                onNewSessionSplit(dir)
+-                              } else if (item.route) {
+-                                openRouteTile(item.route, dir)
+-                              }
+-                            }}
+-                          />
+-                        </ContextMenuContent>
+-                      </ContextMenu>
+-                    ) : (
+-                      button
+-                    )}
+-                  </SidebarMenuItem>
+-                )
+-              })}
++              {navItems.filter(item => !isStockTool(item)).map(renderAction)}
+             </SidebarMenu>
+           </SidebarGroupContent>
+         </SidebarGroup>
+
+-        <SidebarStorageCorruptNotice />
+-
+-        <ContribSlot area="sidebar.sessions.header" />
+-
+-        {showSessionSections && (
+-          <div className="shrink-0 px-2 pb-1 pt-1">
+-            <SearchField
+-              aria-label={s.searchAria}
+-              inputRef={searchInputRef}
+-              onChange={setSearchQuery}
+-              placeholder={s.searchPlaceholder}
+-              value={searchQuery}
+-            />
+-          </div>
+-        )}
++        <div className="xt-nav-scroll">
++          {showSessionSections && !restrictedCloudRelay() && (
++            <div className="xt-sidebar-search">
++              <SearchField
++                aria-label={s.searchAria}
++                inputRef={searchInputRef}
++                onChange={setSearchQuery}
++                placeholder={s.searchPlaceholder}
++                value={searchQuery}
++              />
++            </div>
++          )}
++          <SidebarStorageCorruptNotice />
++          <ContribSlot area="sidebar.sessions.header" />
++          {toolItems.length > 0 && (
++            <SidebarMenu className="xt-more">
++              <SidebarMenuItem>
++                <SidebarMenuButton type="button" aria-expanded={toolsOpen} onClick={() => setToolsOpen(open => !open)}>
++                  <LayoutGrid size={17} strokeWidth={1.7} aria-hidden="true" />
++                  <span>更多工具</span>
++                  <ChevronDown size={14} className="ml-auto" aria-hidden="true" />
++                </SidebarMenuButton>
++              </SidebarMenuItem>
++              {toolsOpen && toolItems.map(renderAction)}
++            </SidebarMenu>
++          )}
++        </div>
+
+         {cloudDirectory ? (
+           <CloudSidebar directory={cloudDirectory} cached={sessionByAnyId} query={trimmedQuery}
+@@ -2081,6 +2114,12 @@
+             <ProfileRail />
+           </div>
+         )}
++        <button type="button" className="xt-account" onClick={() => navigate(SETTINGS_ROUTE)}
++          title="打开设置" aria-label="小团设置">
++          <img src="./xiaotuan.png" alt="" draggable={false} />
++          <span>小团</span>
++          <Settings size={17} strokeWidth={1.7} aria-hidden="true" />
++        </button>
+       </SidebarContent>
+       <ProjectDialog />
+       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
+--- a/src/app/chat/sidebar/session-row.tsx
++++ b/src/app/chat/sidebar/session-row.tsx
+@@ -393,6 +393,8 @@
+           className
+         )}
+         data-glass-opaque={dragging ? '' : undefined}
++        data-xt-session={card ? 'card' : 'row'}
++        data-xt-active={isSelected || undefined}
+         data-working={liveTurn ? 'true' : undefined}
+         // The row runs BOTH drags off one press, and each declines outside its
+         // own region — so no timing/arbitration rule is needed and neither can
+--- a/src/app/chat/sidebar/sessions-section.tsx
++++ b/src/app/chat/sidebar/sessions-section.tsx
+@@ -80,7 +80,7 @@
+   )
+
+   return (
+-    <div className="group/section flex shrink-0 items-center justify-between gap-1 pb-1 pt-1.5">
++    <div data-xt-section="" className="group/section flex shrink-0 items-center justify-between gap-1 pb-1 pt-1.5">
+       {collapsible ? (
+         <button
+           // min-w-0 lets the label truncate at narrow sidebar widths instead of
+--- a/src/app/chat/composer/index.tsx
++++ b/src/app/chat/composer/index.tsx
+@@ -32,6 +32,9 @@
+ import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
+ import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
+ import { parkQueuedPrompts } from '@/store/composer-queue'
++import { restrictedCloudRelay } from '@/app/cloud-relay'
++import { useSearchTarget } from '@/app/cloud-search-state'
++import { notify } from '@/store/notifications'
+ import { $hudMode } from '@/store/hud'
+ import { $showsAdvancedChrome } from '@/store/interface-mode'
+ import { $chatOnboardingSolo } from '@/store/onboarding-intro'
+@@ -148,6 +151,7 @@
+   onTranscribeAudio
+ }: ChatBarProps) {
+   const hudMode = useStore($hudMode)
++  const taskComposer = !hudMode && (Boolean(workControls) || restrictedCloudRelay())
+   const hudWindowing = window.hermesDesktop?.hud?.windowing
+   const hudNativeDrag = hudMode && hudWindowing?.nativeDrag === true
+
+@@ -299,6 +303,18 @@
+     syncDraftFromEditor,
+     takeDraftRetry
+   } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
++
++  // Only the scoped main editor may accept a deliberate tool shortcut.
++  useSearchTarget(workControls && freshDraftKey && gateway === null ? 'prompt' : null, ({ owner, target }) => {
++    if (owner !== freshDraftKey || target.type !== 'prompt') return
++    if (syncDraftFromEditor().length || scope.attachments.$attachments.get().length) {
++      notify({ kind: 'info', message: '已保留主会话里的草稿。清空后可以重新选择工具。' })
++    } else {
++      loadIntoComposer(target.text, [])
++      notify({ kind: 'info', message: target.hint })
++    }
++    focusInput()
++  })
+
+   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
+
+@@ -1139,9 +1155,10 @@
+         status: conversation.status
+       }}
+       disabled={disabled}
+-      foldVoice={foldVoice}
++      foldVoice={foldVoice || taskComposer}
+       hasComposerPayload={hasComposerPayload}
+-      hideModelPill={guidedChat}
++      hideModelPill={guidedChat || (taskComposer && !state.model.model)}
++      preferSend={taskComposer}
+       minimal={minimal || chatOnboardingSolo}
+       onDictate={dictate}
+       onQueue={queueDraft}
+@@ -1174,7 +1191,13 @@
+           hudNativeDrag && '[-webkit-app-region:no-drag]'
+         )}
+         contentEditable={!inputDisabled}
+-        data-placeholder={placeholder}
++        data-placeholder={
++          taskComposer && !busy && !inputDisabled && !reconnecting
++            ? gateway === null && workControls
++              ? '给小团发消息，或交代一件事'
++              : sessionId ? '继续这段对话' : '给小团发消息'
++            : placeholder
++        }
+         data-slot={RICH_INPUT_SLOT}
+         dir={textDirection}
+         onBeforeInput={handleEditorBeforeInput}
+@@ -1496,6 +1519,7 @@
+                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
+                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
+                   <div
++                    data-xt-grid={hudMode ? undefined : ''}
+                     className={cn(
+                       'grid w-full',
+                       stacked
+@@ -1503,22 +1527,23 @@
+                         : 'grid-cols-[auto_1fr_auto] items-center gap-(--composer-control-gap) [grid-template-areas:"menu_input_controls"]'
+                     )}
+                   >
+-                    <div className="flex translate-y-[3px] items-start gap-(--composer-control-gap) self-start [grid-area:menu]">
+-                      {contextMenu}
++                    <div data-xt-menu="" className="flex translate-y-[3px] items-start gap-(--composer-control-gap) self-start [grid-area:menu]">
++                      {(!workControls || state.tools.enabled) && contextMenu}
+                       <ContribSlot area={COMPOSER_AREAS.leading} />
+                     </div>
+-                    <div className="min-w-0 [grid-area:input]">{input}</div>
++                    {!hudMode && workControls && <div data-xt-work="">{workControls}</div>}
++                    <div data-xt-input="" className="min-w-0 [grid-area:input]">{input}</div>
+                     {/* `justify-end` packs contributed actions and the send cluster
+                       together on the right. The cluster must not carry its own
+                       `ml-auto`: in the stacked layout the auto margin absorbs the
+                       row's free space and pins a contributed action to the row
+                       start, detached from the cluster (#116332). */}
+-                    <div className="flex min-w-0 items-center justify-end gap-(--composer-control-gap) [grid-area:controls]">
++                    <div data-xt-controls="" className="flex min-w-0 items-center justify-end gap-(--composer-control-gap) [grid-area:controls]">
+                       <ContribSlot area={COMPOSER_AREAS.actions} />
+                       {controls}
+                     </div>
+                   </div>
+-                  {workControls}
++                  {hudMode && workControls}
+                   <ContribSlot area={COMPOSER_AREAS.bottom} />
+                 </div>
+               </div>
+--- a/src/app/chat/composer/controls.tsx
++++ b/src/app/chat/composer/controls.tsx
+@@ -47,6 +47,7 @@
+   foldVoice = false,
+   hasComposerPayload,
+   hideModelPill = false,
++  preferSend = false,
+   minimal = false,
+   state,
+   voiceStatus,
+@@ -67,6 +68,7 @@
+   foldVoice?: boolean
+   hasComposerPayload: boolean
+   hideModelPill?: boolean
++  preferSend?: boolean
+   minimal?: boolean
+   state: ChatBarState
+   voiceStatus: VoiceStatus
+@@ -83,7 +85,9 @@
+     return <ConversationPill {...conversation} disabled={disabled} />
+   }
+
+-  const showVoicePrimary = !busy && !hasComposerPayload
++  // The task toolbar exposes voice through its dedicated menu. Keep
++  // Send in a fixed spot when the user clears the draft or changes targets.
++  const showVoicePrimary = !preferSend && !busy && !hasComposerPayload
+   // Steer is just send: a payload keeps the Send affordance mid-turn (it answers
+   // a waiting card). Stop only when the composer is empty and a turn is running.
+   const showStop = busy && !hasComposerPayload
+@@ -153,7 +157,9 @@
+         </Tip>
+       ) : null}
+       {showVoicePrimary ? (
+-        <StartVoiceButton disabled={disabled} label={c.startVoice} onStart={conversation.onStart} />
++        <div data-xt-voice="">
++          <StartVoiceButton disabled={disabled} label={c.startVoice} onStart={conversation.onStart} />
++        </div>
+       ) : (
+         <Tip
+           label={
+@@ -167,8 +173,9 @@
+         >
+           <Button
+             aria-label={showStop ? c.stop : sendLabel}
++            data-xt-submit={showStop ? 'stop' : 'send'}
+             className={PRIMARY_ICON_BTN}
+-            disabled={disabled || !canSubmit}
++            disabled={disabled || !canSubmit || (preferSend && !busy && !hasComposerPayload)}
+             onClick={() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')}
+             type="submit"
+           >
+--- a/src/components/assistant-ui/thread/user-message.tsx
++++ b/src/components/assistant-ui/thread/user-message.tsx
+@@ -529,6 +529,7 @@
+                   // full prompt is readable — never opens an edit composer.
+                   <button
+                     aria-expanded={bodyClamped ? expanded : undefined}
++                    data-xt-bubble=""
+                     className={cn(bubbleClassName, !bodyClamped && 'cursor-default')}
+                     onClick={() => {
+                       // Drag-select ends on mouseup→click; don't collapse the
+@@ -552,6 +553,7 @@
+                   <ActionBarPrimitive.Edit asChild>
+                     <button
+                       aria-label={copy.editMessage}
++                      data-xt-bubble=""
+                       className={bubbleClassName}
+                       onClick={event => {
+                         if (hasTextSelection()) {
+--- a/src/app/chat/session-status-dot.tsx
++++ b/src/app/chat/session-status-dot.tsx
+@@ -150,7 +150,7 @@
+         // Rendered even with no color to paint: an empty dot of the same size
+         // keeps every row's title on one left edge, so a session finishing
+         // can't shift the list under the pointer.
+-        <span aria-hidden="true" className={variant.className} style={color ? { backgroundColor: color } : undefined} />
++        <span aria-hidden="true" data-xt-idle={!color && !branchStem ? '' : undefined} className={variant.className} style={color ? { backgroundColor: color } : undefined} />
+       ) : (
+         <span
+           aria-label={variant.ariaLabel?.(r)}
+--- a/src/app/shell/titlebar-controls.tsx
++++ b/src/app/shell/titlebar-controls.tsx
+@@ -2,6 +2,8 @@
+ import { useStore } from '@nanostores/react'
+ import { type ComponentProps, type MouseEvent, type ReactNode, useEffect, useState } from 'react'
+ import { useLocation, useNavigate } from 'react-router'
++import { PanelLeft, PanelRight, Settings2 } from 'lucide-react'
++import { WorkspaceHistory } from '@/app/cloud-history'
+
+ import { hudTargetSessionId } from '@/app/hud/handoff'
+ import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+@@ -173,7 +175,7 @@
+     ...TITLEBAR_FIXED_TOOLS.sidebar,
+     actionId: 'view.toggleSidebar',
+     badge: panesFlipped ? undefined : unreadBadge,
+-    icon: <TitlebarIcon name="layout-sidebar-left" />,
++    icon: <PanelLeft size={16} strokeWidth={1.7} aria-hidden="true" />,
+     id: 'sidebar',
+     label: `${leftLabel}${panesFlipped ? '' : unreadHint}`,
+     onSelect: () => {
+@@ -198,7 +200,7 @@
+     ...TITLEBAR_FIXED_TOOLS['right-sidebar'],
+     actionId: 'view.toggleRightSidebar',
+     badge: panesFlipped ? unreadBadge : undefined,
+-    icon: <TitlebarIcon name="layout-sidebar-right" />,
++    icon: <PanelRight size={16} strokeWidth={1.7} aria-hidden="true" />,
+     id: 'right-sidebar',
+     label: `${rightLabel}${panesFlipped ? unreadHint : ''}`,
+     onSelect: () => {
+@@ -214,7 +216,7 @@
+     {
+       ...TITLEBAR_FIXED_TOOLS.settings,
+       actionId: 'nav.settings',
+-      icon: <TitlebarIcon name="settings-gear" />,
++      icon: <Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />,
+       id: 'settings',
+       label: t.titlebar.openSettings,
+       onSelect: () => {
+@@ -321,6 +323,7 @@
+         {visibleLeftTools.map(tool => (
+           <TitlebarToolButton key={tool.id} navigate={navigate} tool={tool} />
+         ))}
++        <WorkspaceHistory />
+         <Slot area="titleBar.left" />
+         <Slot area="titleBar.center" />
+       </div>
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -27,6 +27,8 @@
+ import { HashRouter } from 'react-router'
+
+ import App from './app'
++import { WorkspaceSearchHost } from './app/cloud-search'
++import { WorkspaceHistoryProvider } from './app/cloud-history'
+ import { RootErrorBoundary } from './components/error-boundary'
+ import { HapticsProvider } from './components/haptics-provider'
+ import { RootTooltipProvider } from './components/ui/tooltip'
+@@ -114,7 +116,10 @@
+                     both freeze for seconds despite the main thread being free.
+                     Disabling transitions makes navigate() commit at default priority. */}
+                   <HashRouter useTransitions={false}>
+-                    <App />
++                    <WorkspaceHistoryProvider>
++                      <App />
++                      <WorkspaceSearchHost />
++                    </WorkspaceHistoryProvider>
+                   </HashRouter>
+                 </RootTooltipProvider>
+               </HapticsProvider>
+--- a/src/app/chat/session-draft-title.tsx
++++ b/src/app/chat/session-draft-title.tsx
+@@ -1,3 +1,5 @@
++import { $directory, boundConversationTitle } from '@/app/cloud-inbox'
++import { restrictedCloudRelay } from '@/app/cloud-relay'
+ import { NEW_SESSION_TITLE } from '@/lib/chat-runtime'
+ import { useStoreSelector } from '@/lib/use-session-slice'
+ import { $draftTitles, draftTitleIn } from '@/store/composer'
+@@ -21,5 +23,7 @@
+  * reads the same as one never typed into.
+  */
+ export function SessionDraftTitle({ scope }: SessionDraftTitleProps) {
+-  return useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope)) || NEW_SESSION_TITLE
++  const boundTitle = useStoreSelector($directory, directory => boundConversationTitle(directory, scope))
++  const draft = useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope))
++  return boundTitle || draft || (restrictedCloudRelay() ? '新建会话' : NEW_SESSION_TITLE)
+ }
+--- a/src/components/chat/intro.tsx
++++ b/src/components/chat/intro.tsx
+@@ -1,3 +1,4 @@
++import { restrictedCloudRelay } from '@/app/cloud-relay'
+ import { useState } from 'react'
+
+ import { useI18n } from '@/i18n'
+@@ -170,6 +171,15 @@
+
+   const body = bodies?.[Math.abs(rotationSeed) % bodies.length] ?? copy.body
+
++  if (restrictedCloudRelay()) {
++    return (
++      <div className="pa-empty xt-new-intro" data-slot="aui_intro">
++        <img src="./xiaotuan.png" alt="" draggable={false} />
++        <h2>开始一个新话题</h2>
++      </div>
++    )
++  }
++
+   return (
+     <div
+       className="pointer-events-none flex w-full min-w-0 flex-col items-center justify-center px-0.5 py-6 text-center text-muted-foreground sm:px-6 lg:px-8"
+--- a/src/app/settings/index.tsx
++++ b/src/app/settings/index.tsx
+@@ -2,6 +2,7 @@
+ import { type ComponentType, useCallback, useEffect, useMemo, useRef } from 'react'
+ import { Navigate, useLocation, useNavigate } from 'react-router'
+
++import { restrictedCloudRelay } from '@/app/cloud-relay'
+ import { codiconIcon } from '@/components/ui/codicon'
+ import { KbdCombo } from '@/components/ui/kbd'
+ import { Tip } from '@/components/ui/tooltip'
+@@ -117,7 +118,10 @@
+     }
+   }, [navigate, search])
+
+-  const [activeView] = useRouteEnumParam('tab', SETTINGS_VIEWS, 'config:model' as SettingsViewId)
++  // The device relay exposes display preferences, but no model configuration.
++  // Retain explicit settings deep links and the full client's existing default.
++  const initialTab: SettingsViewId = restrictedCloudRelay() ? 'config:appearance' : 'config:model'
++  const [activeView] = useRouteEnumParam('tab', SETTINGS_VIEWS, initialTab)
+
+   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
+   const params = new URLSearchParams(search)
+--- a/src/components/pane-shell/tree/renderer/tree-group.tsx
++++ b/src/components/pane-shell/tree/renderer/tree-group.tsx
+@@ -12,6 +12,9 @@
+ import { useStore } from '@nanostores/react'
+ import { type CSSProperties, Fragment, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+
++import { Search } from 'lucide-react'
++import { restrictedCloudRelay } from '@/app/cloud-relay'
++import { $workspaceSearch } from '@/app/cloud-search-state'
+ import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
+ import { TITLEBAR_DRAG_HANDLE_WIDTH, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
+ import { ActionsContextMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
+@@ -615,6 +618,14 @@
+                         <Codicon name={node.minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
+                       </button>
+                     )}
++                    {shown.includes('sessions') && restrictedCloudRelay() && !node.minimized && (
++                      <button type="button" className="xt-global-search" aria-label="全局搜索"
++                        aria-haspopup="dialog" aria-keyshortcuts="Control+k Control+Shift+f"
++                        title="搜索 (Ctrl+K)" onPointerDown={e => e.stopPropagation()}
++                        onClick={() => $workspaceSearch.set(true)}>
++                        <Search size={17} strokeWidth={1.7} aria-hidden="true" />
++                      </button>
++                    )}
+                     <StripDropCaret groupId={node.id} stripRef={stripRef} />
+                   </>
+                 }
+--- a/src/app/hooks/use-keybinds.ts
++++ b/src/app/hooks/use-keybinds.ts
+@@ -30,6 +30,8 @@
+ import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
+ import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+ import { openWorktreeDialog } from '@/store/coding-status'
++import { restrictedCloudRelay } from '@/app/cloud-relay'
++import { $workspaceSearch } from '@/app/cloud-search-state'
+ import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+ import { recordAction, recordDislike } from '@/store/desktop-metrics'
+ import {
+@@ -528,6 +530,15 @@
+         return
+       }
+
++      // The picker owns editing, Escape and Return. Never cancel a running
++      // turn or pass a search keystroke through to the composer behind it.
++      if ($workspaceSearch.get()) {
++        if (combo === 'mod+k' || combo === 'mod+shift+f') {
++          event.preventDefault()
++          if (!event.repeat) $workspaceSearch.set(false)
++        }
++        return
++      }
+       // The open find bar owns ⌘G / ⌘⇧G / Escape. Its own capture-phase
+       // listener runs those actions; bail here so the registry doesn't ALSO
+       // fire the action bound to the same combo (⌘G = view.toggleReview,
+@@ -559,6 +570,15 @@
+       // Actions bound to the chord, in registration order. The first runs; a
+       // `passthrough` action that declines hands the chord to the next.
+       for (const actionId of actionIds) {
++        // Keep Ctrl+P for commands and the settings-specific Ctrl+K.
++        if (restrictedCloudRelay() && !$commandPaletteOpen.get() &&
++            !document.querySelector('[role="dialog"],dialog[open]') &&
++            (actionId === 'session.focusSearch' || (actionId === 'nav.commandPalette' &&
++              combo === 'mod+k' && appViewForPath(location.pathname) !== 'settings'))) {
++          event.preventDefault()
++          if (!event.repeat) $workspaceSearch.set(true)
++          return
++        }
+         if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+           return
+         }
+--- a/src/app/contrib/surfaces.tsx
++++ b/src/app/contrib/surfaces.tsx
+@@ -21,6 +21,7 @@
+
+ import { ChatView } from '../chat'
+ import { ChatSidebar } from '../chat/sidebar'
++import { CloudToolRoute } from '../cloud-tool-route'
+ import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
+ import { contributedRoutes, NEW_CHAT_ROUTE, ROUTES_AREA, sessionRoute } from '../routes'
+ import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
+@@ -188,12 +189,12 @@
+     <Routes>
+       <Route element={chatView} index />
+       <Route element={chatView} path=":sessionId" />
+-      <Route element={page(<CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="capabilities" />
+-      <Route element={page(<MessagingView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="messaging" />
+-      <Route element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="artifacts" />
++      <Route element={page(<CloudToolRoute name="capabilities"><CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} /></CloudToolRoute>)} path="capabilities" />
++      <Route element={page(<CloudToolRoute name="messaging"><MessagingView setStatusbarItemGroup={setStatusbarItemGroup} /></CloudToolRoute>)} path="messaging" />
++      <Route element={page(<CloudToolRoute name="artifacts"><ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} /></CloudToolRoute>)} path="artifacts" />
+       <Route element={null} path="agents" />
+       <Route element={null} path="command-center" />
+-      <Route element={null} path="cron" />
++      <Route element={page(<CloudToolRoute name="cron" />)} path="cron" />
+       <Route element={null} path="profiles" />
+       <Route element={null} path="settings" />
+       <Route element={null} path="starmap" />
+--- a/src/app/chat/route-tile.tsx
++++ b/src/app/chat/route-tile.tsx
+@@ -18,10 +18,13 @@
+   ARTIFACTS_ROUTE,
+   CAPABILITIES_ROUTE,
+   contributedRoutes,
++  CRON_ROUTE,
+   MESSAGING_ROUTE,
+   ROUTES_AREA
+ } from '../routes'
+
++import { CloudToolRoute } from '../cloud-tool-route'
++import { restrictedCloudRelay } from '../cloud-relay'
+ import { paneMirror } from './pane-mirror'
+
+ const CapabilitiesView = lazy(async () => ({ default: (await import('../capabilities')).CapabilitiesView }))
+@@ -30,9 +33,10 @@
+
+ // Built-in page views + their pane titles, keyed by route.
+ const BUILTIN_PAGES: Record<string, { render: () => ReactNode; title: string }> = {
+-  [ARTIFACTS_ROUTE]: { render: () => <ArtifactsView />, title: 'Artifacts' },
+-  [MESSAGING_ROUTE]: { render: () => <MessagingView />, title: 'Messaging' },
+-  [CAPABILITIES_ROUTE]: { render: () => <CapabilitiesView />, title: 'Capabilities' }
++  ...(restrictedCloudRelay() ? { [CRON_ROUTE]: { render: () => <CloudToolRoute name="cron" />, title: '定时任务' } } : {}),
++  [ARTIFACTS_ROUTE]: { render: () => <CloudToolRoute name="artifacts"><ArtifactsView /></CloudToolRoute>, title: restrictedCloudRelay() ? '产物' : 'Artifacts' },
++  [MESSAGING_ROUTE]: { render: () => <CloudToolRoute name="messaging"><MessagingView /></CloudToolRoute>, title: restrictedCloudRelay() ? '消息平台' : 'Messaging' },
++  [CAPABILITIES_ROUTE]: { render: () => <CloudToolRoute name="capabilities"><CapabilitiesView /></CloudToolRoute>, title: restrictedCloudRelay() ? '技能与工具' : 'Capabilities' }
+ }
+
+ /** Humanize a route path into a tab title: `/my-atlas` → `My Atlas`. */
+--- a/src/app/shell/hooks/use-overlay-routing.ts
++++ b/src/app/shell/hooks/use-overlay-routing.ts
+@@ -22,7 +22,7 @@
+   const commandCenterOpen = currentView === 'command-center'
+   const agentsOpen = currentView === 'agents'
+   const starmapOpen = currentView === 'starmap'
+-  const cronOpen = currentView === 'cron'
++  const cronOpen = currentView === 'cron' && isOverlayView(currentView)
+   const profilesOpen = currentView === 'profiles'
+   const webhooksOpen = currentView === 'webhooks'
+   const chatOpen = currentView === 'chat'
+--- a/src/app/routes.ts
++++ b/src/app/routes.ts
+@@ -1,5 +1,6 @@
+ import { atom, onMount } from 'nanostores'
+ import type { ReactNode } from 'react'
++import { restrictedCloudRelay } from './cloud-relay'
+
+ import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
+ import { registry } from '@/contrib/registry'
+@@ -172,7 +173,8 @@
+ ])
+
+ export function isOverlayView(view: AppView): boolean {
+-  return OVERLAY_VIEWS.has(view)
++  // The cloud scheduler is a regular workspace page, not the native job editor.
++  return OVERLAY_VIEWS.has(view) && !(view === 'cron' && restrictedCloudRelay())
+ }
+
+ /** True when TitlebarControls may hide the app's fixed tool clusters.
+--- a/src/app/session/hooks/use-session-list-actions.ts
++++ b/src/app/session/hooks/use-session-list-actions.ts
+@@ -1,3 +1,4 @@
++import { restrictedCloudRelay } from '@/app/cloud-relay'
+ import { notifyError } from '@/store/notifications'
+ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+
+@@ -309,6 +310,7 @@
+
+   /** Refresh cron jobs only while the profile that requested them remains active. */
+   const refreshCronJobs = useCallback(async () => {
++    if (restrictedCloudRelay()) return
+     const sessionProfile = sidebarProfileForScope(profileScope)
+
+     if (sidebarProfileForScope(profileScopeRef.current) !== sessionProfile) {
+--- a/src/store/terminal-backend-warning.ts
++++ b/src/store/terminal-backend-warning.ts
+@@ -1,3 +1,4 @@
++import { restrictedCloudRelay } from '@/app/cloud-relay'
+ import { getTerminalBackends, selectTerminalBackend } from '@/hermes'
+ import { translateNow } from '@/i18n'
+ import { notify, notifyError } from '@/store/notifications'
+@@ -24,6 +25,7 @@
+ }
+
+ export async function warnIfTerminalBackendUnavailable(): Promise<boolean> {
++  if (restrictedCloudRelay()) return false
+   let backends: TerminalBackendInfo[]
+
+   try {

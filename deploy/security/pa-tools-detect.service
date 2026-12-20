@@ -1,0 +1,32 @@
+[Unit]
+Description=Personal Agent offline content detector
+
+[Service]
+User=pa-safe-detect
+Group=pa-safe-inspection
+WorkingDirectory=/opt/personal-agent/safe-tools-current
+RuntimeDirectory=pa-safe-detect
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/pa-safe-tools/identities
+ExecStart=/opt/personal-agent/runtime/bin/python -B -m security.risk --allow-uid ${AUTHORITY_UID} --allow-uid ${PROXY_UID} --socket-gid ${DETECTOR_GID} --socket /run/pa-safe-detect/score.sock
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=48M
+TasksMax=10
+CPUQuota=50%
+LimitCORE=0
+UMask=0077
+Restart=on-failure

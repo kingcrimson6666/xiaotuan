@@ -1,0 +1,18 @@
+{
+  "name": "xiaotuan-clients",
+  "private": true,
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/desktop-transport.test.mjs platform/desktop/batch.test.mjs platform/desktop/device.test.mjs platform/desktop/login.test.mjs platform/desktop/web-trial.test.mjs",
+    "test:ui": "node tests/ui/browser.cjs && node tests/ui/assistant.cjs && node tests/ui/security_approval.cjs"
+  },
+  "dependencies": {
+    "ws": "8.21.1"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

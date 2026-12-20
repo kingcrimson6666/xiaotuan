@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">小团</string>
+    <color name="icon_background">#DEF2E4</color>
+    <style name="Theme.Xiaotuan" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:colorAccent">#246449</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

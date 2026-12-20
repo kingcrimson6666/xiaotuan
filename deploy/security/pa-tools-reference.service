@@ -1,0 +1,27 @@
+[Unit]
+Description=Personal Agent approved public source adapter (candidate)
+ConditionPathIsDirectory=/opt/personal-agent/workspace/src
+
+[Service]
+User=pa-safe-reference
+Group=pa-safe-reference
+SupplementaryGroups=pa-safe-authority
+WorkingDirectory=/opt/personal-agent/workspace/src
+EnvironmentFile=/etc/personal-agent-safe/compute.env
+RuntimeDirectory=pa-safe-reference
+RuntimeDirectoryMode=0711
+ExecStart=/usr/bin/python3 -B -m security.source_server --catalogue /etc/personal-agent-safe/references.json --socket /run/pa-safe-reference/read.sock --authority-uid ${AUTH_UID} --authority-gid ${AUTH_GID}
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/personal-agent-stage3-product -/var/lib/personal-agent-stage3-authority -/etc/personal-agent-stage3
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=48M
+TasksMax=6
+LimitCORE=0
+UMask=0077

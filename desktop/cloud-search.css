@@ -1,0 +1,110 @@
+/* Search belongs to the sessions strip, outside the draggable tab list. */
+[data-xiaotuan] button.xt-global-search {
+  align-self: center;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 1.95rem;
+  height: 1.72rem;
+  margin-inline: .2rem .74rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--xt-ink);
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+}
+[data-xiaotuan] button.xt-global-search:hover,
+.xt-find-top button:hover, .xt-find-scopes button:hover, .xt-find-file button:hover { background: var(--xt-active); }
+[data-xiaotuan] button.xt-global-search:focus-visible, .xt-find button:focus-visible {
+  outline: 2px solid var(--xt-muted); outline-offset: 1px;
+}
+.xt-find-overlay {
+  position: fixed; inset: 0; background: rgb(0 0 0 / 27%); z-index: var(--z-over-modal, 320);
+}
+.xt-find {
+  position: fixed; top: min(19vh, 11.5rem); left: 50%; transform: translateX(-50%);
+  z-index: calc(var(--z-over-modal, 320) + 1); display: flex; flex-direction: column;
+  width: min(40rem, calc(100vw - 2rem)); max-height: min(69vh, 35rem);
+  color: var(--xt-ink); background: var(--xt-canvas); border: 1px solid var(--xt-outline);
+  border-radius: 1.28rem; box-shadow: 0 15px 66px #0002, 0 3px 10px #0001;
+  font: .94rem/1.46 var(--xt-font); letter-spacing: 0; overflow: hidden; outline: none;
+  -webkit-app-region: no-drag;
+}
+.xt-find button { cursor: pointer; }
+.xt-find-top {
+  display: flex; gap: .9rem; padding: .95rem 1rem .95rem 1.32rem; align-items: center;
+  color: var(--xt-muted); flex: none; min-height: 4rem;
+}
+.xt-find-top > span { flex: 1; color: var(--xt-ink); }
+.xt-find .xt-find-top input {
+  background: none; font: 400 1.04rem/1.5 var(--xt-font); color: var(--xt-ink);
+  outline: 0; box-shadow: none; border: none; min-width: 0; flex: 1; padding: 0;
+}
+.xt-find-top input::placeholder { color: var(--xt-muted); opacity: 1; }
+.xt-find .xt-find-top button {
+  width: 1.92rem; height: 1.92rem; display: grid; place-items: center;
+  flex: none; color: var(--xt-muted); border-radius: .6rem;
+}
+.xt-find .xt-find-top .xt-find-esc {
+  width: 2.14rem; height: 1.62rem; font: .78rem/1 var(--xt-font);
+  color: var(--xt-muted); border: 1px solid var(--xt-outline); border-radius: .43rem;
+}
+.xt-find .xt-find-top .xt-find-clear {
+  border-radius: 50%; width: 1.24rem; height: 1.24rem;
+  margin-right: -.36rem; background: var(--xt-active);
+}
+.xt-find-scopes {
+  display: flex; align-items: center; flex: none; gap: .35rem; padding: 0 1.08rem .82rem;
+  overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--xt-rule);
+}
+.xt-find-scopes button { white-space: nowrap; flex: none; padding: .3rem .76rem; font-size: .84rem;
+  border-radius: 2rem; color: var(--xt-muted); }
+.xt-find-scopes button[aria-pressed="true"] { background: var(--xt-active); color: var(--xt-ink); font-weight: 500; }
+.xt-find-list { min-height: 0; padding: .35rem .6rem .7rem; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.xt-find-caption { padding: .52rem .8rem .4rem; color: var(--xt-muted); font-size: .8rem; }
+.xt-find-row {
+  display: flex; gap: .76rem; align-items: center; padding: .68rem .8rem; border-radius: .7rem;
+  cursor: pointer; min-height: 2.75rem; color: var(--xt-ink);
+}
+.xt-find-row[aria-selected=true] { background: var(--xt-active); }
+.xt-find-row svg { flex: none; color: var(--xt-muted); }
+.xt-find-row > div { min-width: 0; flex: 1; }
+.xt-find-row strong, .xt-find-row span {
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400;
+}
+.xt-find-row span, .xt-find-row small { color: var(--xt-muted); font-size: .8rem; }
+.xt-find-row span { margin-top: .14rem; }
+.xt-find-row small { white-space: nowrap; }
+.xt-find-row mark { color: var(--xt-ink); background: transparent; font-weight: 650; }
+.xt-find-row:not([aria-selected=true]) svg:last-child { visibility: hidden; }
+.xt-find-none { padding: 2.2rem 1rem 3rem; text-align: center; color: var(--xt-muted); }
+.xt-find-more, .xt-find-retry, .xt-find-problem {
+  display: flex; justify-content: center; align-items: center; gap:.5rem; color: var(--xt-muted); font-size: .84rem;
+}
+.xt-find-more button, .xt-find-retry button { padding: .65rem; text-decoration: underline; text-underline-offset: .25rem; }
+.xt-find-problem { padding: .9rem 1rem; }
+.xt-find-file {
+  padding: 1.65rem 1.25rem 2.1rem; display: flex; flex-direction: column; gap: .55rem;
+  align-items: center; color: var(--xt-muted); text-align: center; overflow-y: auto;
+}
+.xt-find-file strong { color: var(--xt-ink); font-weight: 500; font-size: 1.04rem; overflow-wrap: anywhere; }
+.xt-find-file span { font-size: .84rem; }
+.xt-find-file div { margin-top: 1.2rem; display: flex; flex-wrap: wrap; justify-content: center; gap: .7rem; }
+.xt-find-file button { font-size: .88rem; padding: .54rem 1rem; border-radius: 2rem; border: 1px solid var(--xt-outline); }
+.xt-find-file button:last-child { background: var(--xt-action); color: var(--xt-on-action); }
+.xt-find-file button:last-child:hover { opacity: .87; }
+@media (max-width: 620px) {
+  .xt-find { width: calc(100vw - 1rem); }
+  .xt-find-scopes { gap: .03rem; padding-inline: .7rem; }
+  .xt-find-scopes button { padding-inline: .6rem; }
+  .xt-find .xt-find-time { display: none; }
+}
+@media (max-height: 650px) {
+  .xt-find { top: 10vh; max-height: 80vh; }
+  .xt-find-top { padding-block: .55rem; min-height: 3rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .xt-find[data-state=open] { animation: xt-appear .13s ease-out; }
+  @keyframes xt-appear { from { opacity: .4; transform: translate(-50%, -.42rem); } }
+}

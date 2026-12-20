@@ -1,0 +1,14 @@
+[
+  {
+    "id": "schedule",
+    "label": "项目日程 · 演练站",
+    "url": "https://schedule.pa-trial.invalid/week",
+    "mode": "browser"
+  },
+  {
+    "id": "example",
+    "label": "Example Domain · 公开资料",
+    "url": "https://example.com/",
+    "mode": "html"
+  }
+]

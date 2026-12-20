@@ -1,0 +1,5 @@
+[
+  {"id":"python","label":"Python 官网","url":"https://www.python.org/"},
+  {"id":"deepseek","label":"DeepSeek 开发文档","url":"https://api-docs.deepseek.com/zh-cn/"},
+  {"id":"example","label":"示例域名说明","url":"https://example.com/"}
+]

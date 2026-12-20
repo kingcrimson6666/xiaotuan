@@ -1,0 +1,29 @@
+[Unit]
+Description=Stage-three fixed gateway transport into the isolated namespace
+BindsTo=pa-stage3-model-bridge.service pa-stage3-runtime-gateway.service
+After=pa-stage3-model-bridge.service pa-stage3-runtime-gateway.service
+JoinsNamespaceOf=pa-stage3-model-bridge.service
+
+[Service]
+User=pa-stage3-runtime
+Group=pa-stage3-runtime
+RootDirectory=/opt/personal-agent/stage3-runtime-root
+BindReadOnlyPaths=/opt/personal-agent/stage3-candidate
+StateDirectory=personal-agent-stage3-runtime
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/personal-agent-stage3-runtime
+Environment=HOME=/var/lib/personal-agent-stage3-runtime HERMES_HOME=/var/lib/personal-agent-stage3-runtime/hermes
+Environment=PYTHONPATH=/opt/personal-agent/stage3-candidate PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/hermes-runtime/bin/python -B -m security.gateway_transport --home /var/lib/personal-agent-stage3-runtime/hermes --forward
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+MemoryMax=96M
+TasksMax=8

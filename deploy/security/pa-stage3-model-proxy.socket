@@ -1,0 +1,10 @@
+[Unit]
+Description=Stage-three dedicated model socket
+
+[Socket]
+ListenStream=/run/personal-agent-stage3/model.sock
+SocketUser=root
+SocketGroup=pa-stage3-model-access
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes

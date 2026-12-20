@@ -1,0 +1,33 @@
+[Unit]
+Description=Personal Agent offline table worker (candidate)
+ConditionPathIsDirectory=/opt/personal-agent/workspace/src
+
+[Service]
+Type=simple
+User=pa-safe-compute
+Group=pa-safe-compute
+SupplementaryGroups=pa-safe-authority
+WorkingDirectory=/opt/personal-agent/workspace/src
+EnvironmentFile=/etc/personal-agent-safe/compute.env
+RuntimeDirectory=pa-safe-compute
+RuntimeDirectoryMode=0711
+ExecStart=/usr/bin/python3 -B -m security.compute --socket /run/pa-safe-compute/work.sock --authority-uid ${AUTH_UID} --authority-gid ${AUTH_GID}
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+MemoryHigh=64M
+MemoryMax=88M
+MemorySwapMax=0
+TasksMax=8
+CPUQuota=60%
+LimitCORE=0
+UMask=0077

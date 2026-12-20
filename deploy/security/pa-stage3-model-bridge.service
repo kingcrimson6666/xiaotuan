@@ -1,0 +1,33 @@
+[Unit]
+Description=Stage-three model bridge in the runtime network namespace
+Requires=pa-stage3-model-proxy.socket
+After=pa-stage3-model-proxy.socket
+ConditionPathIsDirectory=/opt/personal-agent/stage3-runtime-root
+
+[Service]
+User=pa-stage3-runtime
+Group=pa-stage3-runtime
+SupplementaryGroups=pa-stage3-model-access
+RootDirectory=/opt/personal-agent/stage3-runtime-root
+BindReadOnlyPaths=/opt/personal-agent/stage3-candidate
+BindReadOnlyPaths=/run/personal-agent-stage3/model.sock
+WorkingDirectory=/opt/personal-agent/stage3-candidate
+ExecStart=/usr/bin/python3 -B -m security.model_bridge
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+InaccessiblePaths=/etc/personal-agent-stage3 -/opt/personal-agent/app -/opt/personal-agent/pa2-efc1493-test/m8-pilot
+UMask=0077
+MemoryMax=32M
+TasksMax=12

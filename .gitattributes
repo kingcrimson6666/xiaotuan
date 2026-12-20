@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ico binary
+*.png binary
+*.jar binary
+*.webp binary
+# Preserve the leading marker on empty unified-diff context lines.
+*.patch -text whitespace=-blank-at-eol
+*.ps1 text eol=crlf
+android/gradlew text eol=lf

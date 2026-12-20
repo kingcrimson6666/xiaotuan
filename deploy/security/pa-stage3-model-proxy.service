@@ -1,0 +1,27 @@
+[Unit]
+Description=Stage-three fixed-provider inference relay
+Requires=pa-stage3-model-proxy.socket
+After=network.target
+
+[Service]
+User=pa-stage3-proxy
+Group=pa-stage3-proxy
+WorkingDirectory=/opt/personal-agent/stage3-candidate
+ExecStart=/usr/bin/python3 -B -m security.model_proxy --config /etc/personal-agent-stage3/model.json --socket-path /run/personal-agent-stage3/model.sock
+LoadCredential=model_key:/etc/personal-agent-stage3/model.key
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=48M
+TasksMax=12

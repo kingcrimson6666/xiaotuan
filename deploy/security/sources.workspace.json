@@ -1,0 +1,8 @@
+[
+  {"id":"example","label":"示例域名说明","url":"https://example.com/","mode":"browser"},
+  {"id":"python","label":"Python 官网","url":"https://www.python.org/","mode":"browser"},
+  {"id":"python_docs","label":"Python 文档","url":"https://docs.python.org/3/","mode":"browser","prefix":"/3/"},
+  {"id":"deepseek","label":"DeepSeek 开发文档","url":"https://api-docs.deepseek.com/zh-cn/","mode":"browser","prefix":"/zh-cn/"},
+  {"id":"go_docs","label":"Go 开发文档","url":"https://go.dev/doc/","mode":"browser","prefix":"/doc/"},
+  {"id":"rfc","label":"互联网标准文档","url":"https://www.rfc-editor.org/rfc/","mode":"browser","prefix":"/rfc/"}
+]

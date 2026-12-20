@@ -1,0 +1,529 @@
+--- a/apps/desktop/src/app/chat/history-window.ts
++++ b/apps/desktop/src/app/chat/history-window.ts
+@@ -144,7 +144,9 @@
+           return null
+         }
+ 
+-        const target = next.messages.find(message => message.rowId === rowId)
++        const target = next.messages.find(message =>
++          message.rowId === rowId || message.parts.some(part => part.sourceRowId === rowId)
++        )
+ 
+         if (!target) {
+           return null
+--- a/apps/desktop/src/app/chat/sidebar/index.tsx
++++ b/apps/desktop/src/app/chat/sidebar/index.tsx
+@@ -8,6 +8,8 @@
+ import { PlatformAvatar } from '@/app/messaging/platform-icon'
+ import { Button } from '@/components/ui/button'
+ import { Codicon } from '@/components/ui/codicon'
++import { $directory, CloudSidebar } from '@/app/cloud-inbox'
++import { Slot as ContribSlot } from '@/contrib/react/slot'
+ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
+ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
+ import { KbdGroup } from '@/components/ui/kbd'
+@@ -113,6 +115,7 @@
+   sessionPrKey
+ } from '@/store/pull-requests'
+ import { openRouteTile } from '@/store/route-tiles'
++import { $privateMainSessionId, visibleNativeSession } from '@/store/personal-agent-main'
+ import {
+   $cronSessions,
+   $gatewayState,
+@@ -484,6 +487,9 @@
+   const focusedSessionIsTile = useStore($focusedSessionIsTile)
+   const currentView = focusedSessionIsTile ? 'chat' : routeView
+   const sessions = useStore($sessions)
++  const cloudDirectory = useStore($directory)
++  const privateMainId = useStore($privateMainSessionId)
++  const visibleInDirectory = useCallback((row: SessionInfo) => visibleNativeSession(row, privateMainId), [privateMainId])
+   const cronSessions = useStore($cronSessions)
+   const cronJobs = useStore($cronJobs)
+   const messagingSessions = useStore($messagingSessions)
+@@ -604,8 +610,9 @@
+   const scopedSessions = useMemo(() => {
+     const pool = showArchived ? archivedSessions : sessions
+ 
+-    return filterSessionsByProfileScope(pool, profileScope)
+-  }, [sessions, archivedSessions, showArchived, profileScope])
++    const scoped = filterSessionsByProfileScope(pool, profileScope)
++    return privateMainId === null ? scoped : scoped.filter(visibleInDirectory)
++  }, [sessions, archivedSessions, showArchived, profileScope, privateMainId, visibleInDirectory])
+ 
+   // One predicate for the status/project filters, so the flat list and the
+   // project lanes narrow by the same rule. A project lane holds rows the loaded
+@@ -671,13 +678,13 @@
+   )
+ 
+   const visibleCronSessions = useMemo(
+-    () => filterSessionsByProfileScope(cronSessions, profileScope),
+-    [cronSessions, profileScope]
++    () => filterSessionsByProfileScope(cronSessions, profileScope).filter(visibleInDirectory),
++    [cronSessions, profileScope, visibleInDirectory]
+   )
+ 
+   const visibleMessagingSessions = useMemo(
+-    () => filterSessionsByProfileScope(messagingSessions, profileScope),
+-    [messagingSessions, profileScope]
++    () => filterSessionsByProfileScope(messagingSessions, profileScope).filter(visibleInDirectory),
++    [messagingSessions, profileScope, visibleInDirectory]
+   )
+ 
+   // Index sessions by every id a pin might be stored under — recents, cron,
+@@ -698,8 +705,8 @@
+         sessionByAnyId,
+         [...visibleSessions, ...cronSessions, ...messagingSessions],
+         unconfirmedPinWrites
+-      ),
+-    [pinnedSessionIds, sessionByAnyId, visibleSessions, cronSessions, messagingSessions, unconfirmedPinWrites]
++      ).filter(visibleInDirectory),
++    [pinnedSessionIds, sessionByAnyId, visibleSessions, cronSessions, messagingSessions, unconfirmedPinWrites, visibleInDirectory]
+   )
+ 
+   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
+@@ -737,15 +744,15 @@
+   // anything the active filters exclude, so filtering works the same whether
+   // you're looking at the flat list or the lanes.
+   const isHiddenFromProjects = useCallback(
+-    (session: SessionInfo) => isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
+-    [isPinnedSession, filtersNarrow, sessionMatchesFilters]
++    (session: SessionInfo) => !visibleInDirectory(session) || isPinnedSession(session) || (filtersNarrow && !sessionMatchesFilters(session)),
++    [visibleInDirectory, isPinnedSession, filtersNarrow, sessionMatchesFilters]
+   )
+ 
+   const { searchPending, serverMatches } = useServerSessionSearch(trimmedQuery, profileScope)
+ 
+   const searchResults = useMemo(
+-    () => mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending),
+-    [sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
++    () => mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending).filter(visibleInDirectory),
++    [sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending, visibleInDirectory]
+   )
+ 
+   const unpinnedAgentSessions = useMemo(
+@@ -754,6 +761,7 @@
+   )
+ 
+   useEffect(() => {
++    if (privateMainId === undefined) return
+     const next = resolveManualSessionOrderIds(
+       unpinnedAgentSessions.map(s => s.id),
+       agentOrderIds,
+@@ -773,7 +781,7 @@
+     if (next.length && !sameIds(next, agentOrderIds)) {
+       setSidebarSessionOrderIds(next)
+     }
+-  }, [agentOrderIds, agentOrderManual, unpinnedAgentSessions])
++  }, [agentOrderIds, agentOrderManual, unpinnedAgentSessions, privateMainId])
+ 
+   // Recents render in recency order. The hand-picked order is layered on per
+   // date group inside the section (orderRowsWithinGroups) rather than baked
+@@ -1515,6 +1523,7 @@
+   // only sessions are messaging threads (or that only has scheduled jobs) must
+   // not collapse the whole sidebar to the blank state (#63593).
+   const showSessionSections =
++    Boolean(cloudDirectory) ||
+     showSessionSkeletons ||
+     sessionsLoadError ||
+     filtersActive ||
+@@ -1710,6 +1719,8 @@
+         </SidebarGroup>
+ 
+         <SidebarStorageCorruptNotice />
+ 
++        <ContribSlot area="sidebar.sessions.header" />
++
+         {showSessionSections && (
+           <div className="shrink-0 px-2 pb-1 pt-1">
+@@ -1723,7 +1734,11 @@
+           </div>
+         )}
+ 
+-        {showSessionSections && (
++        {cloudDirectory ? (
++          <CloudSidebar directory={cloudDirectory} cached={sessionByAnyId} query={trimmedQuery}
++            active={activeSidebarSessionId} onResumeSession={onResumeSession} onArchiveSession={onArchiveSession}
++            onBranchSession={onBranchSession} onDeleteSession={onDeleteSession} onToggleUnread={toggleUnread} />
++        ) : showSessionSections && (
+           <div
+             className={cn('flex min-h-0 flex-1 flex-col pb-1.75', SCROLL_Y, SCROLL_GUTTER)}
+             data-sessions-mode={sessionsMode}
+--- a/apps/desktop/src/app/chat/sidebar/session-row.tsx
++++ b/apps/desktop/src/app/chat/sidebar/session-row.tsx
+@@ -316,6 +316,8 @@
+       onClick={event => event.stopPropagation()}
+       onPointerDown={event => event.stopPropagation()}
+     >
++      {session.cloudResultUnread && <span aria-label="有未读答复" title="有未读答复" className="size-2 shrink-0 rounded-full bg-black dark:ring-1 dark:ring-white/70" />}
++      {session.cloudNeedsAttention && <span title="会话有待处理任务" className="text-xs text-muted-foreground">待处理</span>}
+       {trailing.map(({ key, node }, index) => (
+         <span
+           className={
+--- a/apps/desktop/src/components/assistant-ui/thread/assistant-message.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/assistant-message.tsx
+@@ -215,6 +215,7 @@
+   onDismissError
+ }) => {
+   const messageId = useAuiState(s => s.message.id)
++  const nativeRowId = useAuiState(s => s.message.metadata?.custom?.rowId as number | undefined)
+   const messageRuntime = useMessageRuntime()
+   const threadRuntime = useThreadRuntime()
+   const responseIds = useContext(ResponseMessageIds)
+@@ -294,6 +295,7 @@
+       )}
+       data-approval-activity-only={approval && activityOnly ? '' : undefined}
+       data-role="assistant"
++      data-native-row-id={nativeRowId ?? (messageId.startsWith('history:') ? messageId.slice(8) : undefined)}
+       data-slot="aui_assistant-message-root"
+       // Collapsed inter-agent rows never carried the tapback listener; keeping
+       // that exact truth table means gating it on the notice rather than on
+--- a/apps/desktop/src/components/assistant-ui/thread/list.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+@@ -51,6 +51,7 @@
+ import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
+ import { useMessagesBelow } from './use-messages-below'
+ import { useStickyPromptClip } from './use-sticky-prompt-clip'
++import { NativeCloudResults } from '@/app/cloud-results'
+ import { useTimelineReveal } from './use-timeline-reveal'
+ 
+ type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
+@@ -264,6 +265,7 @@
+ }
+ 
+ interface ThreadMessageListProps {
++  nativeCloudResults?: boolean
+   clampToComposer: boolean
+   components: ThreadMessageComponents
+   emptyPlaceholder?: ReactNode
+@@ -467,6 +469,7 @@
+ 
+ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+   clampToComposer,
++  nativeCloudResults = true,
+   components,
+   emptyPlaceholder,
+   loadingIndicator,
+@@ -1613,6 +1616,7 @@
+           ) : (
+             rows
+           )}
++          {nativeCloudResults && <NativeCloudResults viewport={scrollRef} paneVisible={paneVisible} />}
+           <PendingApprovalStack />
+           {!renderEmpty && loadingIndicator}
+           {!renderEmpty && clampToComposer && (
+--- a/apps/desktop/src/components/assistant-ui/thread/message-parts.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/message-parts.tsx
+@@ -197,9 +197,9 @@
+ // Match the compact terminal/log viewers rather than the full thread's slack.
+ const PREVIEW_RELOCK_THRESHOLD_PX = 24
+ 
+-type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number }
+-
+-const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
++type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number; sourceRowId?: number }
++
++const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp, sourceRowId }) => {
+   const { text } = useMessagePartText()
+ 
+   // assistant-ui adds an empty continuation after a tool starts. It is not
+@@ -208,11 +208,15 @@
+     return null
+   }
+ 
+-  return (
++  const content = (
+     <>
+       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
+       <MarkdownText />
+     </>
++  )
++  // Tool turns can fold several durable rows into one native bubble.
++  return sourceRowId === undefined ? content : (
++    <div data-role="assistant-text" data-native-row-id={sourceRowId}>{content}</div>
+   )
+ }
+ 
+--- a/apps/desktop/src/components/assistant-ui/thread/use-timeline-reveal.ts
++++ b/apps/desktop/src/components/assistant-ui/thread/use-timeline-reveal.ts
+@@ -7,7 +7,7 @@
+ 
+ interface TimelineRevealOptions {
+   viewport: RefObject<HTMLElement | null>
+-  groups: readonly { id: string; weight: number }[]
++  groups: readonly { id: string; weight: number; indices?: number[] }[]
+   hiddenCount: number
+   renderBudget: number
+   olderAvailable: boolean
+@@ -58,7 +58,7 @@
+           rowId === undefined
+             ? undefined
+             : [...(latest.current.history.currentMessages ?? []), ...view.$messages.get()].find(
+-                message => message.rowId === rowId
++                message => message.rowId === rowId || message.parts.some(part => part.sourceRowId === rowId)
+               )
+ 
+         id = loaded?.id ?? id
+@@ -116,10 +116,12 @@
+ 
+             const state = latest.current
+ 
++            const messages = state.history.currentMessages ?? view.$messages.get()
++            const messageIndex = messages.findIndex(message => message.id === id)
+             const index =
+               id === EARLIER_TIMELINE_ID
+                 ? Math.max(0, state.hiddenCount - 1)
+-                : state.groups.findIndex(group => group.id === id)
++                : state.groups.findIndex(group => group.id === id || group.indices?.includes(messageIndex))
+ 
+             if (index >= 0) {
+               const budget = state.groups.slice(index).reduce((sum, group) => sum + group.weight, 0) + 1
+--- a/apps/desktop/src/components/assistant-ui/thread/user-message.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/user-message.tsx
+@@ -38,11 +38,13 @@
+ export function StickyHumanMessageContainer({
+   attachments,
+   children,
++  nativeRowId,
+   messageId
+ }: {
+   attachments?: ReactNode
+   children: ReactNode
+   messageId?: string
++  nativeRowId?: number
+ }) {
+   return (
+     // Fragment, not a wrapper: a wrapping element becomes the sticky's
+@@ -54,6 +56,7 @@
+         className="group/user-message sticky z-40 -mx-4 flex w-[calc(100%+2rem)] min-w-0 max-w-none flex-col items-stretch gap-0 self-end overflow-visible px-4 pb-(--conversation-turn-gap) pt-1"
+         data-message-id={messageId}
+         data-role="user"
++        data-native-row-id={nativeRowId ?? (messageId?.startsWith('history:') ? messageId.slice(8) : undefined)}
+         data-slot="aui_user-message-root"
+       >
+         {children}
+@@ -318,6 +321,7 @@
+   const { t } = useI18n()
+   const copy = t.assistant.thread
+   const messageId = useAuiState(s => s.message.id)
++  const nativeRowId = useAuiState(s => s.message.metadata?.custom?.rowId as number | undefined)
+   const content = useAuiState(s => s.message.content)
+   const messageText = messageContentText(content)
+   const threadRunning = useAuiState(s => s.thread.isRunning)
+@@ -474,7 +478,7 @@
+ 
+   return (
+     <MessagePrimitive.Root asChild>
+-      <StickyHumanMessageContainer
++      <StickyHumanMessageContainer nativeRowId={nativeRowId}
+         attachments={
+           // Attachments live BELOW the sticky bubble in normal flow, so they
+           // scroll away behind the pinned bubble instead of riding along with
+--- a/apps/desktop/src/main.tsx
++++ b/apps/desktop/src/main.tsx
+@@ -1,4 +1,5 @@
+ import './styles.css'
++import { registerCloudWorkspace } from './app/cloud-workspace'
+ // Side-effect: reports in-flight turns to the main process for the quit guard.
+ import './store/active-work'
+ // Side-effect: mirrors the machine's AC/battery state for poll demotion.
+@@ -51,6 +52,7 @@
+ }
+ 
+ const winParam = new URLSearchParams(window.location.search).get('win')
++if (!winParam) registerCloudWorkspace()
+ 
+ if (winParam === 'hud') {
+   document.title = 'Hermes HUD'
+--- /dev/null
++++ b/apps/desktop/src/store/personal-agent-main.ts
+@@ -0,0 +1,13 @@
++import { atom } from 'nanostores'
++
++import { sessionMatchesStoredId } from '@/store/session'
++import type { SessionInfo } from '@/types/hermes'
++
++// null also covers the ordinary Hermes client, which has no product session.
++// undefined is the short window while this client resolves its private execution
++// identity. Never infer that identity from a title shared by user-created chats.
++export const $privateMainSessionId = atom<string | null | undefined>(null)
++
++export function visibleNativeSession(row: SessionInfo, privateId: string | null | undefined) {
++  return privateId !== undefined && (privateId === null || !sessionMatchesStoredId(row, privateId))
++}
+--- a/apps/desktop/src/types/hermes.ts
++++ b/apps/desktop/src/types/hermes.ts
+@@ -557,6 +557,8 @@
+ }
+ 
+ export interface SessionInfo {
++  cloudResultUnread?: boolean
++  cloudNeedsAttention?: boolean
+   archived?: boolean
+   cwd?: null | string
+   /** Git branch checked out in {@link cwd} when the session started/resumed.
+--- a/apps/desktop/src/app/session/hooks/use-prompt-actions/submit.ts
++++ b/apps/desktop/src/app/session/hooks/use-prompt-actions/submit.ts
+@@ -1141,2 +1141,6 @@
+         try {
++          if ('personalAgentCloud' in window && !options?.displayText) {
++            const { nativeCommand } = await import('@/app/cloud-native-turn')
++            await nativeCommand('native_control', targetStoredSessionId, submissionId, rawText)
++          }
+           // A bot's chat is a tile scoped to the `bots` workspace; the primary chat is Sessions mode.
+@@ -1237,2 +1241,11 @@
+             if ((result?.submission_id ?? result?.admission_id) === submissionId) {
++              if (!legacyAccepted && result.status !== 'unknown' && !options?.displayText && 'personalAgentCloud' in window) {
++                const stored = targetStoredSessionId
++                void import('@/app/cloud-native-turn')
++                  .then(({ nativeCommand }) => nativeCommand('native_turn', stored, submissionId, rawText))
++                  .catch(async () => {
++                    const { notifyError } = await import('@/store/notifications')
++                    notifyError(new Error('聊天已发送，助理尚未确认。请在事项页核对。'), '助理同步失败')
++                  })
++              }
+               trackPendingSubmission(targetStoredSessionId ?? liveSessionId, {
+--- a/apps/desktop/src/api/canonical-protocol.ts
++++ b/apps/desktop/src/api/canonical-protocol.ts
+@@ -1,5 +1,7 @@
+ // Canonical local authority wire adapter. Remote legacy transports keep their
+ // existing protocol; unsupported explicit semantics fail before network admission.
++
++import { restrictedCloudRelay } from '../app/cloud-relay'
+
+ export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+
+@@ -389,7 +391,9 @@
+
+     // N93: a watch window's legacy `lazy` attach is not in the owner's resume contract (the owner
+     // holds the agent; nothing to defer). It skipped the REST prefetch, so it takes the transcript.
+-    if (method === 'session.resume' && 'lazy' in params) {
++    // The device relay cannot fetch /api/sessions/:id/messages. Keep the
++    // authorized transcript in this same resume, including tile resumes.
++    if (method === 'session.resume' && ('lazy' in params || (params.omit_messages === true && restrictedCloudRelay()))) {
+       const { lazy: _lazy, ...resume } = params
+
+       return { ...resume, omit_messages: false }
+--- a/apps/desktop/src/i18n/context.tsx
++++ b/apps/desktop/src/i18n/context.tsx
+@@ -4,6 +4,7 @@
+
+ import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
+
++import { localDisplayConfig, restrictedCloudRelay, saveLocalLanguage } from '../app/cloud-relay'
+ import { TRANSLATIONS } from './catalog'
+ import {
+   DEFAULT_LOCALE,
+@@ -24,6 +25,7 @@
+
+ const defaultConfigClient: I18nConfigClient = {
+   getConfig: () => {
++    if (restrictedCloudRelay()) return Promise.resolve(localDisplayConfig())
+     if (typeof window === 'undefined' || !window.hermesDesktop?.api) {
+       return Promise.resolve({})
+     }
+@@ -33,6 +35,7 @@
+     return getHermesConfigRecord(undefined, { includeDefaults: false })
+   },
+   saveConfig: config => {
++    if (restrictedCloudRelay()) return Promise.resolve(saveLocalLanguage(getConfigDisplayLanguage(config)))
+     if (typeof window === 'undefined' || !window.hermesDesktop?.api) {
+       return Promise.resolve({ ok: true })
+     }
+--- a/apps/desktop/src/components/assistant-ui/markdown-text.tsx
++++ b/apps/desktop/src/components/assistant-ui/markdown-text.tsx
+@@ -279,4 +279,34 @@
+ }
+
++// GFM can consume the surrounding Chinese sentence as part of a bare URL.
++// Only trim a literal URL whose displayed text matches its encoded destination.
++const pairedPunctuation: Record<string, string> = {
++  '（': '）', '【': '】', '「': '」', '『': '』', '《': '》', '“': '”', '‘': '’'
++}
++function splitBareSource(text: string, target: string) {
++  if (!/^(https?:\/\/|www\.)/i.test(text) || !/[）】」』》”’，。；！？、]/u.test(text)) return
++  const stack: string[] = []
++  for (let i = 0; i < text.length; i++) {
++    const c = text.charAt(i)
++    const close = pairedPunctuation[c]
++    if (close) {
++      stack.push(close)
++    } else if (stack.at(-1) === c) {
++      stack.pop()
++    } else if (/[）】」』》”’]/u.test(c) || (!stack.length && /[，。；！？、]/u.test(c))) {
++      const label = text.slice(0, i)
++      try {
++        const original = new URL(target)
++        if (new URL(normalizeExternalUrl(text)).href !== original.href) return
++        const source = new URL(normalizeExternalUrl(label))
++        if (source.origin !== original.origin || source.username || source.password) return
++        return { href: source.href, label, suffix: text.slice(i) }
++      } catch {
++        return
++      }
++    }
++  }
++}
++
+ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+   const mediaPath = mediaPathFromMarkdownHref(href)
+@@ -352,4 +382,13 @@
+
+   const text = childrenToText(children)
++  const source = text ? splitBareSource(text, target) : undefined
++  if (source) {
++    return (
++      <>
++        <PrettyLink className={cn('wrap-anywhere', className)} fallbackLabel={source.label} href={source.href} {...props} />
++        {source.suffix}
++      </>
++    )
++  }
+
+   // Bare autolink → inline rich embed when a provider matches. Labeled links
+--- a/apps/desktop/src/components/assistant-ui/markdown-text.bare-url.test.tsx
++++ b/apps/desktop/src/components/assistant-ui/markdown-text.bare-url.test.tsx
+@@ -11,4 +11,44 @@
+ // Labeled links keep their authored label (that hiding is intended design).
+ describe('MarkdownTextContent bare URLs', () => {
++  it('keeps text after a closing Chinese parenthesis out of a bare source URL', () => {
++    const text = 'Example Domain（https://example.com/）用于文档示例，核对编号 123'
++    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
++    const link = screen.getByRole('link')
++    expect(link.getAttribute('href')).toBe('https://example.com/')
++    expect(link.textContent).toBe('https://example.com/')
++    expect(container.textContent).toContain(text)
++  })
++
++  it('retains paired parentheses in a Chinese article path', () => {
++    const url = 'https://example.com/文章（上）'
++    render(<MarkdownTextContent isRunning={false} text={`资料（${url}）给出说明`} />)
++    const link = screen.getByRole('link')
++    expect(decodeURI(link.getAttribute('href') || '')).toBe(url)
++    expect(link.textContent).toBe(url)
++  })
++
++  it('keeps explicit link destinations and author-provided Chinese labels intact', () => {
++    const url = 'https://example.com/资料）附页'
++    render(<MarkdownTextContent isRunning={false} text={`[查看第（一）卷](${url})`} />)
++    const link = screen.getByRole('link')
++    expect(decodeURI(link.getAttribute('href') || '')).toBe(url)
++    expect(link.textContent).toBe('查看第（一）卷')
++  })
++
++  it('leaves percent-encoded URL data untouched and splits literal sentence punctuation', () => {
++    const url = 'https://example.com/a%EF%BC%89b'
++    render(<MarkdownTextContent isRunning={false} text={`看 ${url}，后面是备注。`} />)
++    const link = screen.getByRole('link')
++    expect(link.getAttribute('href')).toBe(url)
++    expect(link.textContent).toBe(url)
++    expect(screen.getByText(/后面是备注/).textContent).toContain('，后面是备注。')
++  })
++
++  it('leaves inline code verbatim', () => {
++    render(<MarkdownTextContent isRunning={false} text={'`https://example.com/）不是链接`'} />)
++    expect(screen.queryByRole('link')).toBeNull()
++    expect(screen.getByText('https://example.com/）不是链接').tagName).toBe('CODE')
++  })
++
+   it('shows the full URL text for a bare autolink', () => {
+     render(<MarkdownTextContent isRunning={false} text="See https://www.ncpssd.org/ for the database." />)

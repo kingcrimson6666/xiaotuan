@@ -58,7 +58,7 @@ async function realFixture(browser, rawUrl) {
     assert.equal(await two.getByText('历史草稿-0', {exact:true}).count(), 1)
     assert.equal(await two.locator('.security-card').count(), 104)
   }
-  console.log('PASS Stage 3 real loopback HTTP, distinct devices, and shared simulator receipt')
+  console.log('PASS approval via real loopback HTTP, distinct devices, and shared simulator receipt')
 }
 
 // Receipt values are collapsed by default. Verify a real user can reveal

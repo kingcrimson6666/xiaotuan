@@ -1,33 +1,18 @@
-"""Service definitions for the existing private single-VM installation.
+"""Generate service fragments for the example single-VM layout.
 
-Every client keeps the same certificate and identity. Only the vault has the
+Each device keeps its own identity. Only the vault has the
 provider secret. Browser and compute have no routable network interface.
 """
 from dataclasses import dataclass
 from pathlib import PurePosixPath as Path
 import re
 
+from .example_layout import (
+    APP, AUTH, BIN, BROKER, BROWSER, CONFIG, CONNECTOR, GATEWAY, GATEWAY_ROOT,
+    HOME, MOUNTS, PA, PRODUCT, PROXY, RELAY, RUN, RUNTIME, TOOLS, TRANSPORT, VM,
+)
 
-PA = Path("/opt/personal-agent")
-OLD = PA / "stage3-candidate"
-VM = PA / "workspace"
-BROWSER = VM / "browser"
-BIN = VM / "gateway"
-MVP = PA / "gateway-environment"
-CONFIG = Path("/etc/personal-agent-stage3")
-HOME = Path("/var/lib/personal-agent-stage3-runtime/hermes")
-TOOLS = Path("/run/pa-safe-tools")
 ROLES = ("detector", "compute", "receipt", "reader", "vault", "network", "browser")
-MOUNTS = "/usr /opt/personal-agent/fastenv /opt/personal-agent/stage3-hermes-src:/opt/personal-agent/hermes"
-RUNTIME = "pa-stage3-runtime-gateway"
-PRODUCT = "pa-stage3-live-product"
-AUTH = "pa-stage3-live-authority"
-PROXY = "pa-stage3-model-proxy"
-RELAY = "pa-stage3-native-relay"
-BROKER = "pa-stage3-gateway-broker"
-TRANSPORT = "pa-stage3-gateway-transport"
-GATEWAY = "pa-mvp-gateway"
-CONNECTOR = "pa-mvp-connector"
 MAIN = (AUTH, PROXY, RUNTIME, BROKER, TRANSPORT, RELAY, PRODUCT, GATEWAY, CONNECTOR)
 
 
@@ -87,7 +72,7 @@ class Deployment:
         if friends:
             peers = " ".join(n+".service" for n in friends)
             main.extend(["After="+peers, "BindsTo="+peers,"PartOf="+peers])
-        settings = ["DynamicUser=yes", "User="+name, "SupplementaryGroups=pa-stage3-authority",
+        settings = ["DynamicUser=yes", "User="+name, "SupplementaryGroups=xt-authority",
                     "PrivateTmp=yes", "PrivateDevices=yes", "ProtectSystem=strict", "ProtectHome=yes",
                     "ProtectKernelModules=yes","ProtectKernelTunables=yes","ProtectControlGroups=yes",
                     "ProtectProc=invisible","NoNewPrivileges=yes","CapabilityBoundingSet=",
@@ -152,37 +137,37 @@ class Deployment:
         if not args or any(c in args[-1] for c in ("\n","\r")):
             raise ValueError("unexpected command")
         start = args[-1]
-        bind=f"BindReadOnlyPaths={self.source}:{OLD}"
+        bind=f"BindReadOnlyPaths={self.source}:{APP}"
         lines=["[Service]"]
         if name in (CONNECTOR,GATEWAY):
             binary="gateway" if name==GATEWAY else "connector"
-            path=MVP/"bin"/binary
+            path=GATEWAY_ROOT/"bin"/binary
             if str(path) not in start:
                 raise ValueError("unexpected gateway version")
             lines.append(f"BindReadOnlyPaths={BIN/binary}:{path}")
             if name==CONNECTOR:
                 lines.append(bind)
         elif name in (RUNTIME, BROKER, TRANSPORT):
-            if not all(path in original for path in (MOUNTS, str(OLD))):
+            if not all(path in original for path in (MOUNTS, str(APP))):
                 raise ValueError("unrecognized private mounts")
             lines+=["BindReadOnlyPaths=",f"BindReadOnlyPaths={MOUNTS}",bind]
             if name==RUNTIME:
                 from .runtime_profile import mounts
                 lines+=["BindReadOnlyPaths="+mounts(self.release/"profile"),
                         "Environment=HERMES_BUNDLED_PLUGINS=/opt/pa-bundled",
-                        "BindReadOnlyPaths=/opt/personal-agent/stage3-memory-overlay "
-                        "/run/personal-agent-stage3/memory.sock",
+                        f"BindReadOnlyPaths={PA}/memory-overlay "
+                        f"{RUN}/memory.sock",
                         f"BindReadOnlyPaths={self.release}/gateway.yaml:{HOME}/config.yaml",
                         f"BindReadOnlyPaths={self.release}/plugins:{HOME}/plugins {TOOLS}",
                         "Environment=HERMES_ENABLE_PROJECT_PLUGINS=0 UV_OFFLINE=1 PIP_NO_INDEX=1 PYTHONNOUSERSITE=1"]
         elif name==PROXY:
-            if " -m security.model_proxy " not in start or "/run/personal-agent-stage3/model.sock" not in start:
+            if " -m security.model_proxy " not in start or f"{RUN}/model.sock" not in start:
                 raise ValueError("unexpected proxy")
             cmd=start.replace(str(CONFIG/"model.json"),str(self.release/"model.json"))
             if cmd==start:
                 raise ValueError("unexpected model config")
             lines+=[bind,"LoadCredential=","PrivateNetwork=yes","RestrictAddressFamilies=",
-                    "RestrictAddressFamilies=AF_UNIX","SupplementaryGroups=pa-stage3-authority",
+                    "RestrictAddressFamilies=AF_UNIX","SupplementaryGroups=xt-authority",
                     "MemoryMax=80M","ExecStart=",
                     f"ExecStart={cmd} --detector-socket {address('detector')} --vault-socket {address('vault')}"]
         elif name==AUTH:
@@ -193,15 +178,18 @@ class Deployment:
                     f"--detector-socket {address('detector')} --compute-socket {address('compute')} "
                     f"--reference-catalogue {self.catalogue} --reference-socket {address('reader')} "
                     f"--form-socket {address('browser','form')} --trial-socket {address('receipt')}")
-            lines+=[bind,"SupplementaryGroups=pa-stage3-authority pa-stage3-runtime",
+            lines+=[bind,"SupplementaryGroups=xt-authority xt-runtime",
                     "RestrictAddressFamilies=AF_UNIX","MemoryMax=98M",f"ReadWritePaths={TOOLS}",
                     "ExecStart=",f"ExecStart={start} {params}"]
         elif name==RELAY:
-            if " -m security.native_relay " not in start or f"--account {self.account} " not in start:
+            # Resolve only the known placeholder from the checked account.
+            start = start.replace("--account ${XT_OWNER_ID} ", f"--account {self.account} ")
+            if (" -m security.native_relay " not in start or start.count("--account") != 1
+                    or f"--account {self.account} " not in start):
                 raise ValueError("unexpected native relay")
             lines+=[bind,"ExecStart=",f"ExecStart={start} --safe-tools"]
         elif name==PRODUCT:
-            if f"{OLD}/server.py --config {CONFIG}/product-boundary.json" not in start:
+            if f"{APP}/server.py --config {CONFIG}/product-boundary.json" not in start:
                 raise ValueError("unexpected product version")
             lines+=[bind,"MemoryMax=130M","ExecStart=",f"ExecStart={start} --managed-tools-account {self.account}"]
         return "\n".join(lines+[""])

@@ -1,0 +1,31 @@
+[Unit]
+Description=Xiaotuan synthetic runtime-boundary preflight
+Requires=xt-model-proxy.socket
+After=xt-model-proxy.socket
+
+[Service]
+Type=oneshot
+User=xt-runtime
+Group=xt-runtime
+SupplementaryGroups=xt-model-access
+WorkingDirectory=/opt/xiaotuan/app
+ExecStart=/usr/bin/python3 -I -B /opt/xiaotuan/app/deploy/security/isolation_check.py
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+InaccessiblePaths=/etc/xiaotuan -/opt/xiaotuan/private -/var/lib/xiaotuan-product
+UMask=0077
+MemoryMax=32M
+TasksMax=8
+TimeoutStartSec=15

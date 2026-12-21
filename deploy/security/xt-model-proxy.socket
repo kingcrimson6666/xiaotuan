@@ -1,0 +1,10 @@
+[Unit]
+Description=Xiaotuan dedicated model socket
+
+[Socket]
+ListenStream=/run/xiaotuan/model.sock
+SocketUser=root
+SocketGroup=xt-model-access
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes

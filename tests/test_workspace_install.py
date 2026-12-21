@@ -68,15 +68,37 @@ class WorkspaceInstallTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.deployment.override("other",auth)
 
+    def test_reference_units_accept_the_workspace_overlay(self):
+        folder = Path(ws.__file__).parent
+        for name in (ws.RUNTIME, ws.BROKER, ws.TRANSPORT, ws.RELAY, ws.PROXY):
+            with self.subTest(unit=name):
+                template = (folder / f"{name}.service").read_text(encoding="utf-8")
+                unit = self.deployment.override(name, template)
+                self.assertIn(f"BindReadOnlyPaths={self.deployment.source}:{ws.APP}", unit)
+                if name == ws.RELAY:
+                    self.assertIn("--account user-a ", unit)
+                    self.assertNotIn("${XT_OWNER_ID}", unit)
+                if name == ws.PROXY:
+                    self.assertIn(f"--config {self.deployment.release}/model.json ", unit)
+                if name == ws.RUNTIME:
+                    self.assertIn(f"{ws.RUN}/memory.sock", unit)
+
+    def test_relay_refuses_unrelated_or_ambiguous_account(self):
+        folder = Path(ws.__file__).parent
+        template = (folder / f"{ws.RELAY}.service").read_text(encoding="utf-8")
+        for replacement in ("user-b", "user-a --account user-b", "${OTHER}"):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                self.deployment.override(ws.RELAY, template.replace("${XT_OWNER_ID}", replacement))
+
     def test_proxy_and_runtime_mounts(self):
-        proxy=("ExecStart=/usr/bin/python3 -B -m security.model_proxy --config /etc/personal-agent-stage3/model.json "
-               "--socket-path /run/personal-agent-stage3/model.sock")
+        proxy=("ExecStart=/usr/bin/python3 -B -m security.model_proxy --config /etc/xiaotuan/model.json "
+               "--socket-path /run/xiaotuan/model.sock")
         text=self.deployment.override(ws.PROXY,proxy)
         self.assertIn("LoadCredential=\n", text)
         self.assertIn("RestrictAddressFamilies=AF_UNIX",text)
         self.assertIn("--vault-socket /run/pa-ws-vault/op.sock",text)
         self.assertNotIn("model.key",text)
-        run=self.deployment.override(ws.RUNTIME,"ExecStart=/bin/hermes\nBindReadOnlyPaths="+ws.MOUNTS+" "+str(ws.OLD))
+        run=self.deployment.override(ws.RUNTIME,"ExecStart=/bin/hermes\nBindReadOnlyPaths="+ws.MOUNTS+" "+str(ws.APP))
         for path in ("memory.sock","/run/pa-safe-tools","profile/registry.py","/plugins"):
             self.assertIn(path,run)
         for path in ("model.key","authority.sock","proxy.sock","/run/pa-ws-"):

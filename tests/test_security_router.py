@@ -17,14 +17,14 @@ class ProtectedRouter(unittest.TestCase):
                                      "PA_ROUTER_API_KEY": "synthetic-legacy-key"}), \
                 patch("security.model_bridge.ModelUnixConnection") as connector, \
                 patch("urllib.request.urlopen") as direct:
-            configure_router_environment({"socket": "/run/stage3-model.sock", "model": "synthetic-model"}, os.environ)
+            configure_router_environment({"socket": "/run/xt-model.sock", "model": "synthetic-model"}, os.environ)
             connection = connector.return_value
             result = MagicMock(status=200)
             result.read.return_value = json.dumps(reply).encode()
             connection.getresponse.return_value = result
             result = _configured_model(text, [])
             self.assertEqual(result["parts"][0]["action"], "new")
-            connector.assert_called_once_with("/run/stage3-model.sock")
+            connector.assert_called_once_with("/run/xt-model.sock")
             self.assertEqual(connection.request.call_args.args[3], {"Content-Type": "application/json"})
             direct.assert_not_called()
             self.assertNotIn("PA_ROUTER_API_KEY", os.environ)

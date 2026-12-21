@@ -1,23 +1,23 @@
 [Unit]
 Description=Personal Agent approved public source adapter (candidate)
-ConditionPathIsDirectory=/opt/personal-agent/workspace/src
+ConditionPathIsDirectory=/opt/xiaotuan/workspace/src
 
 [Service]
 User=pa-safe-reference
 Group=pa-safe-reference
 SupplementaryGroups=pa-safe-authority
-WorkingDirectory=/opt/personal-agent/workspace/src
-EnvironmentFile=/etc/personal-agent-safe/compute.env
+WorkingDirectory=/opt/xiaotuan/workspace/src
+EnvironmentFile=/etc/xiaotuan-safe/compute.env
 RuntimeDirectory=pa-safe-reference
 RuntimeDirectoryMode=0711
-ExecStart=/usr/bin/python3 -B -m security.source_server --catalogue /etc/personal-agent-safe/references.json --socket /run/pa-safe-reference/read.sock --authority-uid ${AUTH_UID} --authority-gid ${AUTH_GID}
+ExecStart=/usr/bin/python3 -B -m security.source_server --catalogue /etc/xiaotuan-safe/references.json --socket /run/pa-safe-reference/read.sock --authority-uid ${AUTH_UID} --authority-gid ${AUTH_GID}
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
 ProtectProc=invisible
 NoNewPrivileges=yes
-InaccessiblePaths=-/var/lib/personal-agent-stage3-product -/var/lib/personal-agent-stage3-authority -/etc/personal-agent-stage3
+InaccessiblePaths=-/var/lib/xiaotuan-product -/var/lib/xiaotuan-authority -/etc/xiaotuan
 CapabilityBoundingSet=
 RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

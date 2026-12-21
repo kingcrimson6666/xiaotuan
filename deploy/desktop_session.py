@@ -7,7 +7,7 @@ import urllib.request
 
 
 def main():
-    config = json.loads(Path("/etc/personal-agent/server.json").read_text())
+    config = json.loads(Path("/etc/xiaotuan/server.json").read_text())
     account = config["accounts"]["owner"]
     jar = http.cookiejar.CookieJar()
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar))

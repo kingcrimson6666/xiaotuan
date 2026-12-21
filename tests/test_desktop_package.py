@@ -38,8 +38,9 @@ class NativePackageTest(unittest.TestCase):
 const cfg={sshHost:'test@host',identity:process.cwd()+'/test',knownHosts:process.cwd()+'/known'}
 process.stdout.write(sshArgs(cfg,[]).at(-1))"""
                     remote = subprocess.check_output(["node", "--input-type=module", "-e", probe], cwd=app, text=True)
-                    self.assertEqual("--device desk-a" in remote, joint)
-                    self.assertEqual("/app/deploy/native_desktop_session.py" in remote, not joint)
+                    self.assertIn("/app/deploy/native_desktop_session.py", remote)
+                    self.assertEqual("--device example-desktop" in remote, joint)
+                    self.assertEqual("HOME=/var/lib/xiaotuan " in remote, not joint)
 
     def test_pinned_main_and_preload_adapters_keep_native_protocol(self):
         supplied = os.environ.get("XT_HERMES_DESKTOP_DIST")

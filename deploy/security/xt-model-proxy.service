@@ -1,0 +1,27 @@
+[Unit]
+Description=Xiaotuan fixed-provider inference relay
+Requires=xt-model-proxy.socket
+After=network.target
+
+[Service]
+User=xt-proxy
+Group=xt-proxy
+WorkingDirectory=/opt/xiaotuan/app
+ExecStart=/usr/bin/python3 -B -m security.model_proxy --config /etc/xiaotuan/model.json --socket-path /run/xiaotuan/model.sock
+LoadCredential=model_key:/etc/xiaotuan/model.key
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=48M
+TasksMax=12

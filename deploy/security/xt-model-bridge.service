@@ -1,0 +1,33 @@
+[Unit]
+Description=Xiaotuan model bridge in the runtime network namespace
+Requires=xt-model-proxy.socket
+After=xt-model-proxy.socket
+ConditionPathIsDirectory=/opt/xiaotuan/runtime-root
+
+[Service]
+User=xt-runtime
+Group=xt-runtime
+SupplementaryGroups=xt-model-access
+RootDirectory=/opt/xiaotuan/runtime-root
+BindReadOnlyPaths=/opt/xiaotuan/app
+BindReadOnlyPaths=/run/xiaotuan/model.sock
+WorkingDirectory=/opt/xiaotuan/app
+ExecStart=/usr/bin/python3 -B -m security.model_bridge
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+InaccessiblePaths=/etc/xiaotuan -/opt/xiaotuan/private -/var/lib/xiaotuan-product
+UMask=0077
+MemoryMax=32M
+TasksMax=12

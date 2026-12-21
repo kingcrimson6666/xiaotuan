@@ -1,0 +1,36 @@
+[Unit]
+Description=Xiaotuan profile admission broker
+BindsTo=xt-model-bridge.service xt-runtime-gateway.service
+After=xt-model-bridge.service xt-runtime-gateway.service
+JoinsNamespaceOf=xt-model-bridge.service xt-runtime-gateway.service
+
+[Service]
+User=xt-runtime
+Group=xt-runtime
+RootDirectory=/opt/xiaotuan/runtime-root
+BindReadOnlyPaths=/usr /opt/xiaotuan/fastenv /opt/xiaotuan/hermes-src:/opt/xiaotuan/hermes
+BindReadOnlyPaths=/opt/xiaotuan/app
+StateDirectory=xiaotuan-runtime
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/xiaotuan-runtime
+Environment=HOME=/var/lib/xiaotuan-runtime HERMES_HOME=/var/lib/xiaotuan-runtime/hermes
+Environment=PYTHONPATH=/opt/xiaotuan/app PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/xiaotuan/broker.env
+ExecStart=/opt/hermes-runtime/bin/python -B -m security.gateway_transport --home /var/lib/xiaotuan-runtime/hermes --product-uid ${PRODUCT_UID} --helper-uid ${PRODUCT_UID}
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=160M
+TasksMax=20

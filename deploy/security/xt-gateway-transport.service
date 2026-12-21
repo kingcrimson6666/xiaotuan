@@ -1,0 +1,30 @@
+[Unit]
+Description=Xiaotuan fixed gateway transport into the isolated namespace
+BindsTo=xt-model-bridge.service xt-runtime-gateway.service
+After=xt-model-bridge.service xt-runtime-gateway.service
+JoinsNamespaceOf=xt-model-bridge.service
+
+[Service]
+User=xt-runtime
+Group=xt-runtime
+RootDirectory=/opt/xiaotuan/runtime-root
+BindReadOnlyPaths=/usr /opt/xiaotuan/fastenv /opt/xiaotuan/hermes-src:/opt/xiaotuan/hermes
+BindReadOnlyPaths=/opt/xiaotuan/app
+StateDirectory=xiaotuan-runtime
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/xiaotuan-runtime
+Environment=HOME=/var/lib/xiaotuan-runtime HERMES_HOME=/var/lib/xiaotuan-runtime/hermes
+Environment=PYTHONPATH=/opt/xiaotuan/app PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/hermes-runtime/bin/python -B -m security.gateway_transport --home /var/lib/xiaotuan-runtime/hermes --forward
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+MemoryMax=96M
+TasksMax=8

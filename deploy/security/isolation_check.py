@@ -1,4 +1,4 @@
-"""Synthetic check run inside the candidate runtime's isolation unit."""
+"""Synthetic check run inside the isolated runtime's isolation unit."""
 
 import argparse
 import errno
@@ -21,8 +21,8 @@ def check_namespace():
                 raise
 
 
-def check_boundary(*, socket_path=Path("/run/personal-agent-stage3/model.sock"),
-                   credential_file=Path("/etc/personal-agent-stage3/model.key")):
+def check_boundary(*, socket_path=Path("/run/xiaotuan/model.sock"),
+                   credential_file=Path("/etc/xiaotuan/model.key")):
     check_namespace()
     try:
         with credential_file.open("rb"):
@@ -36,7 +36,7 @@ def check_boundary(*, socket_path=Path("/run/personal-agent-stage3/model.sock"),
         conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.sock.settimeout(5)
         conn.sock.connect(str(socket_path))
-        conn.request("POST", "/internal/stage3-preflight", body=b"", headers={"Content-Type": "application/json"})
+        conn.request("POST", "/internal/runtime-preflight", body=b"", headers={"Content-Type": "application/json"})
         if conn.getresponse().status != 404:
             raise RuntimeError("The runtime's Unix peer identity was not verified by the relay")
     finally:

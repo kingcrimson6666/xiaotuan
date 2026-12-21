@@ -7,8 +7,8 @@ import { jointClient } from './cloud-build.mjs'
 
 const local = '127.0.0.1'
 const serviceCommand = jointClient
-  ? 'exec runuser -u pa-stage3-product -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/personal-agent/stage3-candidate /opt/personal-agent/runtime/bin/python -u /opt/personal-agent/stage3-candidate/deploy/native_desktop_session.py --config /etc/personal-agent-stage3/product-boundary.json --device desk-a'
-  : 'exec runuser -u personal-agent -- env HOME=/var/lib/personal-agent /opt/personal-agent/runtime/bin/python -u /opt/personal-agent/app/deploy/native_desktop_session.py'
+  ? 'exec runuser -u xt-product -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/xiaotuan/app /opt/xiaotuan/runtime/bin/python -u /opt/xiaotuan/app/deploy/native_desktop_session.py --config /etc/xiaotuan/product-boundary.json --device example-desktop'
+  : 'exec runuser -u xiaotuan -- env HOME=/var/lib/xiaotuan /opt/xiaotuan/runtime/bin/python -u /opt/xiaotuan/app/deploy/native_desktop_session.py'
 const id = '[A-Za-z0-9_-]{1,200}'
 const readPaths = new RegExp('^/v1/(?:assistant|native/bindings|conversations/search|conversations/'+id+'/timeline|requests/'+id+'|sources/'+id+'|security/(?:status|activity|approvals(?:/'+id+')?))$')
 const writePaths = new RegExp('^/v1/(?:assistant/commands|workspace/(?:open|pins)|conversations|conversations/'+id+'/read|requests|requests/'+id+'/choice|dispatches/'+id+'/(?:retry|redirect)|security/(?:controls|proposals|approvals/'+id+'/decision))$')

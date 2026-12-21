@@ -4,7 +4,7 @@ Description=Personal Agent internal trial single-account Outlook connector
 [Service]
 User=pa-safe-vault
 Group=pa-safe-authority
-WorkingDirectory=/opt/personal-agent/safe-tools-current
+WorkingDirectory=/opt/xiaotuan/safe-tools-current
 StateDirectory=pa-safe-vault pa-safe-outlook-checkpoint
 StateDirectoryMode=0700
 RuntimeDirectory=pa-safe-vault
@@ -12,7 +12,7 @@ RuntimeDirectoryMode=0750
 EnvironmentFile=/etc/pa-safe-tools/identities
 LoadCredential=config:/etc/pa-safe-tools/outlook.json
 LoadCredential=key:/etc/pa-safe-tools/outlook.key
-ExecStart=/opt/personal-agent/runtime/bin/python -B -m security.grant_server --authority-uid ${AUTHORITY_UID} --authority-gid ${AUTHORITY_GID} --socket /run/pa-safe-vault/grant.sock --state /var/lib/pa-safe-vault --checkpoint-dir /var/lib/pa-safe-outlook-checkpoint
+ExecStart=/opt/xiaotuan/runtime/bin/python -B -m security.grant_server --authority-uid ${AUTHORITY_UID} --authority-gid ${AUTHORITY_GID} --socket /run/pa-safe-vault/grant.sock --state /var/lib/pa-safe-vault --checkpoint-dir /var/lib/pa-safe-outlook-checkpoint
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes

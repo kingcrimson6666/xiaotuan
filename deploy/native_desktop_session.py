@@ -70,7 +70,7 @@ def emit(value):
 
 def read_config(path):
     if path is None:
-        return json.loads(Path("/etc/personal-agent/server.json").read_text())
+        return json.loads(Path("/etc/xiaotuan/server.json").read_text())
     if not path.is_absolute():
         raise RuntimeError("候选配置需要绝对路径")
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW

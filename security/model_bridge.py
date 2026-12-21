@@ -10,7 +10,7 @@ from .model_proxy import (BoundedJSONHandler, CHUNK, LimitedHTTPServer, MAX_RESP
                           RequestError, ROUTE, STREAM_TIMEOUT, UPSTREAM_TIMEOUT)
 
 
-MODEL_SOCKET = Path("/run/personal-agent-stage3/model.sock")
+MODEL_SOCKET = Path("/run/xiaotuan/model.sock")
 LOCAL_MODEL = ("127.0.0.1", 9120)
 
 
@@ -22,7 +22,7 @@ def configure_router_environment(settings, env):
     socket_path = settings.get("socket")
     model = settings.get("model")
     if not isinstance(socket_path, str) or not socket_path.startswith("/") or not isinstance(model, str) or not model.strip():
-        raise ValueError("Stage-three Router requires an absolute model socket and registered model")
+        raise ValueError("Router requires an absolute model socket and registered model")
     env["PA_ROUTER_SOCKET"] = socket_path
     env["PA_ROUTER_MODEL"] = model
 

@@ -1,0 +1,29 @@
+[Unit]
+Description=Xiaotuan device-bound native relay
+Requires=xt-gateway-transport.socket
+After=xt-gateway-transport.socket
+
+[Service]
+User=xt-product
+Group=xt-product
+WorkingDirectory=/opt/xiaotuan/app
+RuntimeDirectory=xiaotuan-relay
+RuntimeDirectoryMode=0700
+EnvironmentFile=/etc/xiaotuan/broker.env
+ExecStart=/opt/xiaotuan/fastenv/bin/python -B -m security.native_relay --authority-socket /run/xiaotuan-authority/authority.sock --registration-socket /run/xiaotuan-relay/registration.sock --helper-uid ${PRODUCT_UID} --account ${XT_OWNER_ID} --upstream http://127.0.0.1:9121 --upstream-socket /run/xiaotuan/gateway.sock --port 22863
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=96M
+TasksMax=24

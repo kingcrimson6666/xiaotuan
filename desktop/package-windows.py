@@ -65,7 +65,7 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--ssh-host", required=True)
     parser.add_argument("--joint", action="store_true",
-                        help="Build for the isolated stage-3 desk-a relay with a separate Windows profile")
+                        help="Build for the isolated device-bound relay with a separate Windows profile")
     args = parser.parse_args()
     root = args.hermes.resolve()
     release = root / "apps/desktop/release/win-unpacked"

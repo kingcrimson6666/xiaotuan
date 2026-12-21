@@ -17,22 +17,22 @@ from security.model_proxy import ProxyConfig, make_handler, public_addresses
 class DeploymentContractTest(unittest.TestCase):
     def test_proxy_and_runtime_have_separate_service_identities(self):
         deployment = Path(__file__).resolve().parents[1] / "deploy/security"
-        proxy = (deployment / "pa-stage3-model-proxy.service").read_text(encoding="utf-8")
-        config = (deployment / "pa-stage3-model-proxy.socket").read_text(encoding="utf-8")
-        runtime = (deployment / "pa-stage3-isolation-check.service").read_text(encoding="utf-8")
-        bridge = (deployment / "pa-stage3-model-bridge.service").read_text(encoding="utf-8")
-        gateway = (deployment / "pa-stage3-runtime-gateway.service").read_text(encoding="utf-8")
-        self.assertIn("User=pa-stage3-proxy\n", proxy)
+        proxy = (deployment / "xt-model-proxy.service").read_text(encoding="utf-8")
+        config = (deployment / "xt-model-proxy.socket").read_text(encoding="utf-8")
+        runtime = (deployment / "xt-isolation-check.service").read_text(encoding="utf-8")
+        bridge = (deployment / "xt-model-bridge.service").read_text(encoding="utf-8")
+        gateway = (deployment / "xt-runtime-gateway.service").read_text(encoding="utf-8")
+        self.assertIn("User=xt-proxy\n", proxy)
         self.assertIn("LoadCredential=model_key:", proxy)
-        self.assertIn("ListenStream=/run/personal-agent-stage3/model.sock\n", config)
+        self.assertIn("ListenStream=/run/xiaotuan/model.sock\n", config)
         self.assertIn("SocketMode=0660\n", config)
-        self.assertIn("User=pa-stage3-runtime\n", runtime)
+        self.assertIn("User=xt-runtime\n", runtime)
         self.assertIn("PrivateNetwork=yes\n", runtime)
         self.assertIn("RestrictAddressFamilies=AF_UNIX\n", runtime)
         self.assertNotIn("LoadCredential=", runtime)
         self.assertIn("PrivateNetwork=yes\n", bridge)
-        self.assertIn("JoinsNamespaceOf=pa-stage3-model-bridge.service\n", gateway)
-        self.assertIn("RootDirectory=/opt/personal-agent/stage3-runtime-root\n", gateway)
+        self.assertIn("JoinsNamespaceOf=xt-model-bridge.service\n", gateway)
+        self.assertIn("RootDirectory=/opt/xiaotuan/runtime-root\n", gateway)
         self.assertNotIn("LoadCredential=", gateway)
 
 
@@ -228,7 +228,7 @@ class ModelBridgeTest(unittest.TestCase):
             self.unix_connections.append(socket_path)
             return self.provider
 
-        self.socket_path = Path("/run/personal-agent-stage3/model.sock")
+        self.socket_path = Path("/run/xiaotuan/model.sock")
         self.server = HTTPServer(("127.0.0.1", 0), make_bridge_handler(self.socket_path, connect=connect))
         worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         worker.start()

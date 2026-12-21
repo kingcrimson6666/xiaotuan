@@ -4,11 +4,11 @@ Description=Personal Agent offline content detector
 [Service]
 User=pa-safe-detect
 Group=pa-safe-inspection
-WorkingDirectory=/opt/personal-agent/safe-tools-current
+WorkingDirectory=/opt/xiaotuan/safe-tools-current
 RuntimeDirectory=pa-safe-detect
 RuntimeDirectoryMode=0750
 EnvironmentFile=/etc/pa-safe-tools/identities
-ExecStart=/opt/personal-agent/runtime/bin/python -B -m security.risk --allow-uid ${AUTHORITY_UID} --allow-uid ${PROXY_UID} --socket-gid ${DETECTOR_GID} --socket /run/pa-safe-detect/score.sock
+ExecStart=/opt/xiaotuan/runtime/bin/python -B -m security.risk --allow-uid ${AUTHORITY_UID} --allow-uid ${PROXY_UID} --socket-gid ${DETECTOR_GID} --socket /run/pa-safe-detect/score.sock
 ProtectSystem=strict
 ProtectHome=yes
 PrivateNetwork=yes

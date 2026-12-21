@@ -4,7 +4,9 @@ import hashlib
 from pathlib import Path
 import shutil
 
-HERMES = Path("/opt/personal-agent/stage3-hermes-src")
+from .example_layout import HERMES_SOURCE, HERMES_TARGET
+
+HERMES = Path(HERMES_SOURCE)
 PIN = "6589558de2ccc474d7668315ba98f121f5084ec7ff504b61e6ab96c16c856942"
 NAMES = ("pa_read_file", "pa_create_report", "pa_read_source", "pa_python", "pa_weekly",
          "pa_script", "pa_skill", "pa_mcp_profile", "pa_mcp_actions")
@@ -50,4 +52,4 @@ def prepare(directory):
 
 
 def mounts(directory):
-    return f"{directory}/registry.py:/opt/personal-agent/hermes/tools/registry.py {directory}/bundled:/opt/pa-bundled"
+    return f"{directory}/registry.py:{HERMES_TARGET}/tools/registry.py {directory}/bundled:/opt/pa-bundled"

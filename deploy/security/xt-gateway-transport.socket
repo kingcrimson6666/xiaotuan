@@ -1,0 +1,10 @@
+[Unit]
+Description=Xiaotuan authenticated gateway transport socket
+
+[Socket]
+ListenStream=/run/xiaotuan/gateway.sock
+SocketUser=root
+SocketGroup=xt-product
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes

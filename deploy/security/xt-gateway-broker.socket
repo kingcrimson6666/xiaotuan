@@ -1,0 +1,10 @@
+[Unit]
+Description=Xiaotuan profile admission Unix socket
+
+[Socket]
+ListenStream=/run/xiaotuan/broker.sock
+SocketUser=root
+SocketGroup=xt-product
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes

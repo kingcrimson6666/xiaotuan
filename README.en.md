@@ -1,36 +1,34 @@
-# Xiaotuan · Personal Agent
+<p align="center">
+  <img src="desktop/brand/xiaotuan.png" width="96" alt="Xiaotuan">
+</p>
 
-[简体中文](README.md) · [Architecture](docs/architecture.md) · [Verification](docs/testing.md)
+<h1 align="center">Xiaotuan · 小团</h1>
 
-A cloud personal assistant built on Hermes. One inbox accepts several requests without waiting for a reply. Independent topics can run in parallel, while follow-ups queue behind earlier work on the same topic. The main inbox shows previews and read markers. Each conversation retains its full answer.
+<p align="center">A cloud-based personal assistant built on <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a></p>
 
-![Windows renderer with two parallel tasks and unread state, using synthetic data](docs/images/desktop.png)
+<p align="center">
+  <a href="README.md">简体中文</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/testing.md">Testing</a> ·
+  <a href="https://github.com/kingcrimson6666/xiaotuan-gateway/blob/main/README.en.md">Gateway</a>
+</p>
 
-## Run an isolated demo
+## One workspace per person
 
-Python 3.10+ with SQLite is sufficient. The demo uses a temporary database, a random loopback port and a temporary login token. It needs no model account, private VM or Go installation.
+A conversation might start on a laptop and continue on a phone days later. Xiaotuan runs on a cloud computer dedicated to each user and keeps conversations and work in progress there. Every device connects to the same personal workspace.
 
-```sh
-python -B demo.py
-```
+Hermes provides the agent loop and tool framework. Xiaotuan manages context around that loop so work can continue after a client disconnects. Workspace policies and user authorization govern which actions the assistant can take.
 
-Open the address printed by the process and paste its temporary token. Send these messages in order.
+## How a message reaches the assistant
 
-1. `准备明天的评审提纲，另列周末骑行清单` — Prepare tomorrow's review outline and a weekend cycling checklist.
-2. `给评审加一条风险检查` — Add a risk check to the review.
+| Layer | Responsibility | Code |
+| --- | --- | --- |
+| Client | Accepts input and displays progress and results from the workspace. | [Desktop](desktop/) · [Web](static/) · [Android](android/) |
+| Gateway | Verifies the device and routes the request to the cloud computer assigned to the account. | [xiaotuan-gateway](https://github.com/kingcrimson6666/xiaotuan-gateway) |
+| Assistant | Identifies the relevant conversation and passes its context to Hermes. | [Scheduling](engine.py) · [Hermes adapter](hermes_backend.py) · [Permissions](security/) |
 
-Look for two destinations, then a follow-up on the review. Open just one conversation and check which unread marker remains. Stop with Ctrl+C. Run `python -B demo.py --check` for an automated HTTP check.
+## Local demo
 
-Routing and replies are scripted in the demo. The HTTP service, scheduler, persistence, read receipts and interface exercise product code.
+Run `python -B demo.py` from the repository root. Open the local URL and enter the temporary token printed in the terminal. The demo uses a temporary workspace and scripted replies, so it needs neither a model key nor a gateway. Use fictional data and press `Ctrl+C` to exit.
 
-## What lives here
-
-- [Task scheduler](engine.py), [conversation ledger](store.py) and [Hermes adapter](hermes_backend.py).
-- [Memory, follow-ups, quiet hours and digests](assistant), including provenance, corrections and forgetting.
-- [Permission checks, controlled tools, credentials and approval receipts](security).
-- [Windows renderer and patches](desktop), [Web UI](static) and [Android client](android).
-- [Cross-repository exercise](platform/tools/reliability.py) with the standalone `xiaotuan-gateway` project.
-
-The complete deployment uses a Go gateway and a cloud-side Connector. The gateway selects a registered workspace. The product selects a conversation. This is a single-user pilot. Mobile hardware validation, live external delivery and production-scale qualification remain open.
-
-The desktop extension targets a [pinned Hermes revision](https://github.com/NousResearch/hermes-agent/tree/4d04303818b61bf3aa09278af48356315515965b). See [third-party notices](THIRD_PARTY.md) and [security notes](SECURITY.md).
+[Security](SECURITY.md) · [Upstream and third-party notices](THIRD_PARTY.md)

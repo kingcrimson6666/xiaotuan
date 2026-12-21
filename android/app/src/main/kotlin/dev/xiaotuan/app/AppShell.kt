@@ -118,6 +118,8 @@ private val LocalPanda=staticCompositionLocalOf<androidx.compose.ui.graphics.pai
 }
 @Composable private fun Setup(d:Desk,host:MainActivity) {
     var more by rememberSaveable{mutableStateOf(false)}
+    var manual by rememberSaveable{mutableStateOf(false)}
+    val accountLogin=BuildConfig.OWNER_HOST.isNotBlank() && !manual && !d.needVpn
     var remove by remember{mutableStateOf(false)}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(26.dp),verticalArrangement=Arrangement.Center,
         horizontalAlignment=Alignment.CenterHorizontally){
@@ -126,14 +128,17 @@ private val LocalPanda=staticCompositionLocalOf<androidx.compose.ui.graphics.pai
             Spacer(Modifier.height(19.dp))
             Text("小团",fontWeight=Strong,fontSize=28.sp)
             Spacer(Modifier.height(10.dp))
-            Text(if(d.needVpn)"连接你的云电脑" else "把这台设备加入小团",fontSize=17.sp,fontWeight=FontWeight.Medium)
+            Text(when{d.needVpn->"连接你的云电脑";accountLogin->"登录你的个人助理";else->"把这台设备加入小团"},fontSize=16.sp,color=Sub)
             Spacer(Modifier.height(24.dp))
             if(d.needVpn){
                 Text("专用连接仅用于小团的登录和消息同步。开启时，Android 可能会暂停当前使用的其他 VPN。",color=Sub,fontSize=15.sp,lineHeight=24.sp)
                 Spacer(Modifier.height(20.dp))
                 Primary("开启专用连接",modifier=Modifier.fillMaxWidth()){host.beginVpn()}
                 TextButton({remove=true}){Text("移除本机登记",color=Sub)}
+            }else if(accountLogin){
+                AccountFields(d){manual=true;d.problem=""}
             }else{
+                if(BuildConfig.OWNER_HOST.isNotBlank())TextButton({manual=false;d.problem=""}){Text("返回账号登录")}
                 if(d.enrollmentCode.isNotEmpty()) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(21.dp)).background(Soft).padding(18.dp)){
                         Text("设备核对码",fontSize=13.sp,color=Sub)

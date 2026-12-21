@@ -182,7 +182,7 @@
 [data-xiaotuan] :is(.xt-new,.xt-more) [data-sidebar="menu-button"]:hover,
 [data-xiaotuan] .xt-sidebar-search > div:hover,
 [data-xiaotuan] [data-xt-session]:not([data-xt-active]):hover,
-.xt-account:hover { background: var(--xt-hover); }
+button.xt-account:hover { background: var(--xt-hover); }
 [data-xiaotuan] .xt-more button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
 [data-xiaotuan] .xt-more > li:not(:first-child) [data-sidebar="menu-button"] { padding-left: 1.4rem; }
 [data-xiaotuan] .xt-new kbd { border: none; box-shadow: none; background: none; padding: 0; font-size: .73rem; }
@@ -224,8 +224,25 @@
   color: var(--xt-ink);
   font-weight: 500;
 }
+div.xt-account { cursor: default; }
 .xt-account img { width: 1.7rem; height: 1.7rem; border-radius: 50%; }
 .xt-account svg { margin-left: auto; color: var(--xt-muted); }
+.xt-identity-row {
+  display: flex;
+  flex: none;
+  gap: .28rem;
+  align-items: center;
+  padding: .3rem .2rem .38rem;
+  border-top: 1px solid var(--xt-border, color-mix(in srgb, currentColor 8%, transparent));
+  -webkit-app-region: no-drag;
+}
+.xt-identity-row .xt-account { flex: 1 1 0; margin: 0; }
+.xt-settings {
+  display: grid; place-items: center; width: 2.25rem; height: 2.25rem;
+  border-radius: 9px; background: transparent; color: var(--xt-muted); cursor: pointer;
+}
+.xt-settings:hover { background: var(--xt-hover); color: var(--xt-ink); }
+.xt-settings:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 /* Shared reading measure and right-aligned sender bubbles. */
 [data-xiaotuan] [data-chat-surface] {

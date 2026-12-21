@@ -1,4 +1,4 @@
-﻿# The local operator supplies a private network transport. Neither SSH paths
+# The local operator supplies a private network transport. Neither SSH paths
 # nor the VM address enter the Electron configuration or the application.
 param([switch]$VerifyOnly, [switch]$Web)
 $ErrorActionPreference = 'Stop'
@@ -109,13 +109,16 @@ try {
     }
     $launch = @{ FilePath=(Join-Path $app 'Hermes.exe'); WorkingDirectory=$app; WindowStyle='Normal'; PassThru=$true }
     if ($Web) { $launch.ArgumentList=@('--pa-web-trial','--pa-mvp-web') }
-    $window = Start-Process @launch
-    while (!$window.WaitForExit(1500)) {
-        if ($network.HasExited) {
-            try { $network = Start-PrivateAgentNetwork $settings -WebClient:$Web }
-            catch { [void]$window.WaitForExit(5000) }
+    # Exit code 42 requests a clean sign-in process after logout/password rotation.
+    do {
+        $window = Start-Process @launch
+        while (!$window.WaitForExit(1500)) {
+            if ($network.HasExited) {
+                try { $network = Start-PrivateAgentNetwork $settings -WebClient:$Web }
+                catch { [void]$window.WaitForExit(5000) }
+            }
         }
-    }
+    } while (!$Web -and $window.ExitCode -eq 42)
 } catch {
     if ($VerifyOnly) { throw }
     $shell = New-Object -ComObject WScript.Shell

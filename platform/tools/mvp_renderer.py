@@ -201,6 +201,8 @@ import { restrictedCloudRelay } from '@/app/cloud-relay'
     patch = repo / 'desktop/xiaotuan.patch'
     subprocess.run(['git', 'apply', '-p1', '--whitespace=error', str(patch)],
                    cwd=output, env=isolated_git(output), timeout=30, check=True)
+    # A clean upstream checkout can omit an empty public directory.
+    (output / 'public').mkdir(exist_ok=True)
     for asset in ('xiaotuan.png', 'xiaotuan.ico'):
         shutil.copyfile(repo / 'desktop/brand' / asset, output / 'public' / asset)
     (output / 'public/pa-workspace-renderer.json').write_text(

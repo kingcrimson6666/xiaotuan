@@ -24,6 +24,8 @@ class TrialReleaseTest(unittest.TestCase):
                          "hermes-build.json", "preview-guest-preload.js"):
                 (dist / name).write_bytes(b"")
             template = b'''app.setAppUserModelId(IDENTITY_APP_NAME ? PRODUCT_IDENTITY.appId : "com.nousresearch.hermes")
+const icon = getAppIconPath();
+  const savedWindowState = readWindowState();
 tray.setToolTip("Hermes")
 {label: "Show Hermes"}
 {label: "Quit Hermes"}'''
@@ -69,7 +71,10 @@ tray.setToolTip("Hermes")
             self.assertIn("win.setAppDetails(", entry)
             self.assertIn("Xiaotuan.exe", entry)
             identity = (result / "dist/electron-main.mjs").read_text("utf8")
-            self.assertIn("Xiaotuan.PersonalAgent.Desktop", identity)
+            self.assertIn("Xiaotuan.PersonalAgent.Windows", identity)
+            self.assertIn("Xiaotuan.PersonalAgent.Windows", entry)
+            self.assertIn("appIconPath:icon", entry)
+            self.assertIn('process.resourcesPath, "icon.ico"', identity)
             self.assertIn("显示小团", identity)
             self.assertIn("退出小团", identity)
             self.assertNotIn("com.nousresearch.hermes", identity)

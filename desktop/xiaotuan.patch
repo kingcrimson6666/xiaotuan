@@ -46,11 +46,12 @@
    SIDEBAR_NAV_AREA,
    type SidebarNavContribution
  } from '../../routes'
-@@ -414,6 +418,12 @@
+@@ -414,6 +418,13 @@
    const { t } = useI18n()
    const s = t.sidebar
    const { pathname } = useLocation()
 +  const navigate = useNavigate()
++  const owner = (window as Window & { xiaotuanOwner?: { open: () => void } }).xiaotuanOwner
 +  const [toolsOpen, setToolsOpen] = useState(false)
 +  useEffect(() => {
 +    // Also reveal a tool reached through a shortcut, a deep link or history.
@@ -59,7 +60,7 @@
    // Contributed nav rows (plugins pairing a page with a sidebar entry) render
    // below the built-ins with the same chrome; active = at their route.
    const navContributions = useContributions(SIDEBAR_NAV_AREA)
-@@ -563,7 +573,10 @@
+@@ -563,7 +574,10 @@
 
    // Hotkey (session.focusSearch) → focus the field once it's mounted.
    useEffect(() => {
@@ -71,7 +72,7 @@
 
      window.addEventListener(SESSION_SEARCH_FOCUS_EVENT, onFocus)
 
-@@ -1568,6 +1581,141 @@
+@@ -1568,6 +1582,141 @@
        })
      )
 
@@ -213,7 +214,7 @@
    return (
      <Sidebar
        className={cn(
-@@ -1583,156 +1731,41 @@
+@@ -1583,156 +1732,41 @@
        data-tour="sessions-sidebar"
      >
        <SidebarContent className="gap-0 overflow-hidden bg-transparent px-2.5">
@@ -399,16 +400,28 @@
 
          {cloudDirectory ? (
            <CloudSidebar directory={cloudDirectory} cached={sessionByAnyId} query={trimmedQuery}
-@@ -2081,6 +2114,12 @@
+@@ -2081,6 +2115,24 @@
              <ProfileRail />
            </div>
          )}
-+        <button type="button" className="xt-account" onClick={() => navigate(SETTINGS_ROUTE)}
-+          title="打开设置" aria-label="小团设置">
-+          <img src="./xiaotuan.png" alt="" draggable={false} />
-+          <span>小团</span>
-+          <Settings size={17} strokeWidth={1.7} aria-hidden="true" />
-+        </button>
++        <div className="xt-identity-row">
++          {owner ? (
++            <button type="button" className="xt-account" aria-label="小团账号与安全" onClick={() => owner.open()}>
++              <img src="./xiaotuan.png" alt="" draggable={false} />
++              <span>小团账号</span>
++            </button>
++          ) : (
++            <div className="xt-account">
++              <img src="./xiaotuan.png" alt="" draggable={false} />
++              <span>小团</span>
++            </div>
++          )}
++          <button type="button" className="xt-settings" onClick={() => navigate(SETTINGS_ROUTE)}
++            title="打开设置" aria-label="小团设置">
++            <Settings size={17} strokeWidth={1.7} aria-hidden="true" />
++          </button>
++        </div>
++
        </SidebarContent>
        <ProjectDialog />
        {/* One mount for the whole app. The header of WorktreeDialog tells why. */}

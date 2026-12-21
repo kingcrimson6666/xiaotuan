@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("小团")]
 [assembly: AssemblyProduct("小团")]
 [assembly: AssemblyDescription("小团个人助理")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
 
 static class Xiaotuan {
   [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
@@ -21,7 +21,7 @@ static class Xiaotuan {
   static int Main(string[] args) {
     if (args.Length != 0) return 2;
     try {
-      SetCurrentProcessExplicitAppUserModelID("Xiaotuan.PersonalAgent.Desktop");
+      SetCurrentProcessExplicitAppUserModelID("Xiaotuan.PersonalAgent.Windows");
       string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
           "PersonalAgent", "MvpAccess");
       string script = Path.Combine(dir, "Open-Mvp.ps1");

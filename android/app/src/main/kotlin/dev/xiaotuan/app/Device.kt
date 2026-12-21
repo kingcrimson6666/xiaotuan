@@ -24,7 +24,7 @@ import javax.net.ssl.*
 private fun b64(data:ByteArray)=Base64.getEncoder().encodeToString(data)
 private fun decode(s:String)=Base64.getDecoder().decode(s)
 private fun digest(b:ByteArray)=MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
-private fun cert(encoded:String)=(CertificateFactory.getInstance("X.509")
+internal fun cert(encoded:String)=(CertificateFactory.getInstance("X.509")
     .generateCertificate(ByteArrayInputStream(decode(encoded))) as X509Certificate).apply { checkValidity() }
 internal data class Identity(val profile:JSONObject,val leaf:X509Certificate,val secret:PrivateKey,val vpnSecret:Key) {
     val direct=BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".lab") && profile.optBoolean("developmentOnly")
@@ -120,7 +120,8 @@ internal class Registration(private val context:Context){
         require(raw.length<=64*1024)
         val signed=JSONObject(raw)
         val data=decode(signed.getString("enrollment"))
-        val spki=context.getString(R.string.xt_enroller).trim()
+        val fromOwner=signed.optString("issuer")=="account-v1"
+        val spki=if(fromOwner) BuildConfig.OWNER_SIGNER else context.getString(R.string.xt_enroller).trim()
         require(spki.isNotEmpty()){"本次构建尚未配置设备登记公钥。"}
         val signer=KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode(spki)))
         val valid=Signature.getInstance("SHA256withECDSA").run {
@@ -130,6 +131,12 @@ internal class Registration(private val context:Context){
         val o=JSONObject(data.toString(Charsets.UTF_8))
         val req=decode(JSONObject(request()).getString("request"))
         require(o.str("type")=="xt-profile-v1" && o.str("requestHash")==digest(req)){"这份授权不属于本机。"}
+        if(fromOwner){
+            require(BuildConfig.OWNER_HOST.isNotBlank())
+            require(o.str("device")=="android-"+digest(req).take(12))
+            require(o.str("endpoint")==BuildConfig.OWNER_HOST+":51820")
+            require(o.str("peer")==vpn().publicKey.toBase64())
+        }
         if(fresh)require(o.getLong("expires")>System.currentTimeMillis()/1000L){"授权文件已过期。"}
         val leaf=cert(o.getString("certificate"))
         require(leaf.publicKey.encoded.contentEquals(key().encoded)&&leaf.basicConstraints<0&&

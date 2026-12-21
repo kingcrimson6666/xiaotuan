@@ -17,6 +17,42 @@ if (vpnPrefix && (!(vpnPrefix ==~ /10\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})/
     throw new GradleException("xtVpnPrefix must be three IPv4 octets in 10/8")
 }
 
+// Enrollment by account is optional. Only public trust anchors may enter an APK.
+def pinsPath = project.hasProperty("xtLab") ? null :
+        providers.gradleProperty("xtOwnerPinsFile").orElse(providers.environmentVariable("XT_OWNER_PUBLIC_PINS")).orNull
+def pins = [:]
+if (pinsPath) {
+    def pinsFile = rootProject.file(pinsPath).canonicalFile
+    def checkout = rootProject.projectDir.parentFile.canonicalFile.toPath()
+    if (!vpnPrefix || pinsFile.toPath().startsWith(checkout) || !pinsFile.isFile() || pinsFile.length() > 16384) {
+        throw new GradleException("Account login needs xtVpnPrefix and a public pin file outside the checkout")
+    }
+    def doc = new groovy.json.JsonSlurper().parse(pinsFile)
+    def octet = /(?:0|[1-9][0-9]{0,2})/
+    if (!(doc instanceof Map) || doc.keySet() != (['ip','cert','signer'] as Set) ||
+            !(doc.ip instanceof String) || !(doc.ip ==~ /$octet(\.$octet){3}/) ||
+            doc.ip.split('\\.').any { it.toInteger() > 255 } ||
+            ![doc.cert,doc.signer].every { it instanceof String && it ==~ /[a-zA-Z0-9+\/]+={0,2}/ }) {
+        throw new GradleException("Expected only an IPv4 address, TLS certificate and enrollment public key")
+    }
+    try {
+        def decoder = java.util.Base64.decoder
+        def cert = java.security.cert.CertificateFactory.getInstance('X.509')
+                .generateCertificate(new ByteArrayInputStream(decoder.decode(doc.cert)))
+        def key = java.security.KeyFactory.getInstance('EC')
+                .generatePublic(new java.security.spec.X509EncodedKeySpec(decoder.decode(doc.signer)))
+        if (key.params.curve.field.fieldSize != 256 ||
+                !cert.subjectAlternativeNames?.any { it[0] == 7 && it[1] == doc.ip }) {
+            throw new GradleException("Public login address or key mismatch")
+        }
+        // Re-encode from parsed public objects; never pack other input bytes.
+        pins = [ip: doc.ip, cert: cert.encoded.encodeBase64().toString(),
+                signer: key.encoded.encodeBase64().toString()]
+    } catch (Exception ignored) {
+        throw new GradleException("Invalid public login certificate or enrollment key")
+    }
+}
+
 // One brand source for the Android and desktop launchers.
 def syncBrand = tasks.register('syncBrand', Sync) {
     from(rootProject.file('../desktop/brand/xiaotuan.png'))
@@ -32,8 +68,11 @@ android {
         buildConfigField "String", "XT_VPN_PREFIX", "\"$vpnPrefix\""
         minSdk 29
         targetSdk 35
-        versionCode 3
-        versionName "0.1.2"
+        versionCode 4
+        versionName "0.2.0"
+        buildConfigField "String", "OWNER_HOST", '"'+(pins.ip ?: "")+'"'
+        buildConfigField "String", "OWNER_TLS", '"'+(pins.cert ?: "")+'"'
+        buildConfigField "String", "OWNER_SIGNER", '"'+(pins.signer ?: "")+'"'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {

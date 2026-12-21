@@ -16,6 +16,10 @@ function install(mode) {
   document.addEventListener('DOMContentLoaded', () => (document.documentElement.dataset.paEvents = 'online'))
   localStorage.setItem('hermes.locale', 'zh-CN')
   localStorage.setItem('hermes-onboarding-skipped-v1', '1')
+  if (mode === 'settings-route') {
+    window.xtAccountOpens = 0
+    window.xiaotuanOwner = { open: () => { window.xtAccountOpens += 1 } }
+  }
   window.hermesDesktop = new Proxy(
     {
       platform: 'win32',
@@ -602,8 +606,18 @@ async function run(b, caseId, scheme = 'light') {
       assert.deepEqual(await page.evaluate(()=>window.xtSearchMutations),[])
       return
     }
-    if (caseId === 'settings-route') {
-      await page.locator('.xt-account').click()
+    if (caseId === 'settings-route' || caseId === 'settings-no-account') {
+      const account = page.getByRole('button', { name: '小团账号与安全', exact: true })
+      if (caseId === 'settings-route') {
+        const before = page.url()
+        await account.click()
+        assert.equal(await page.evaluate(() => window.xtAccountOpens), 1)
+        assert.equal(page.url(), before)
+      } else {
+        assert.equal(await account.count(), 0)
+        assert.equal(await page.locator('div.xt-account').innerText(), '小团')
+      }
+      await page.getByRole('button', { name: '小团设置', exact: true }).click()
       await page.getByText('开场标识', { exact: true }).first().waitFor()
       assert.equal(
         await page.evaluate(() => new URLSearchParams(location.hash.split('?')[1]).get('page')),
@@ -783,7 +797,7 @@ async function run(b, caseId, scheme = 'light') {
     args: ['--disable-background-networking', '--no-first-run', '--disable-sync']
   })
   try {
-    for (const name of (process.env.XT_CASES || 'more,more-dark,more-split,search,search-dark,quota,quota-child,main,nav,settings-route,layout,new,child,empty').split(',')) {
+    for (const name of (process.env.XT_CASES || 'more,more-dark,more-split,search,search-dark,quota,quota-child,main,nav,settings-route,settings-no-account,layout,new,child,empty').split(',')) {
       await run(b, name, ['child', 'empty', 'search-dark','more-dark'].includes(name) ? 'dark' : 'light')
       console.log(name, 'passed')
     }

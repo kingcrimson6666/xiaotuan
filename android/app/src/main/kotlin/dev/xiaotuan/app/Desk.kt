@@ -23,6 +23,8 @@ import java.io.IOException
 internal class Desk(application:Application):AndroidViewModel(application) {
     private val app=application as Xiaotuan
     var initializing by mutableStateOf(true)
+    var signingIn by mutableStateOf(false)
+        private set
     var enrollmentCode by mutableStateOf("")
     var registered by mutableStateOf(false)
     var needVpn by mutableStateOf(false)
@@ -545,6 +547,24 @@ internal class Desk(application:Application):AndroidViewModel(application) {
             try{withContext(Dispatchers.IO){write(uri,app.registration.request().toByteArray())}
                 show("登记请求已保存，只包含公钥与校验信息")}
             catch(e:Exception){show("保存失败，请重新选择文件位置。")}
+        }
+    }
+    fun signIn(login:String,password:String){
+        if(initializing||registered||signingIn)return
+        signingIn=true;problem=""
+        viewModelScope.launch{
+            try{
+                withContext(Dispatchers.IO){
+                    val profile=AccountLogin.exchange(login.trim(),password,app.registration.request())
+                    app.registration.install(profile)
+                }
+                attach(checkNotNull(app.load()))
+            }catch(e:CancellationException){throw e}
+            catch(e:AccountProblem){problem=e.help}
+            catch(e:javax.net.ssl.SSLException){problem="无法确认登录服务身份，请检查手机时间和小团版本。"}
+            catch(e:IOException){problem="暂时连不上登录服务，请检查网络后重试。"}
+            catch(e:Exception){problem="本机授权未通过验证，请检查手机时间并重新登录。"}
+            finally{signingIn=false}
         }
     }
     fun enroll(uri:Uri){

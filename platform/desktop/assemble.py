@@ -33,7 +33,7 @@ def brand_runtime(dest, out, dist):
     script = main.read_text(encoding='utf8')
     replacements = {
         'setAppUserModelId(IDENTITY_APP_NAME ? PRODUCT_IDENTITY.appId : "com.nousresearch.hermes")':
-            'setAppUserModelId("Xiaotuan.PersonalAgent.Desktop")',
+            'setAppUserModelId("Xiaotuan.PersonalAgent.Windows")',
         'tray.setToolTip("Hermes")': 'tray.setToolTip("小团")',
         'label: "Show Hermes"': 'label: "显示小团"',
         'label: "Quit Hermes"': 'label: "退出小团"',
@@ -42,6 +42,10 @@ def brand_runtime(dest, out, dist):
         if script.count(anchor) != 1:
             raise ValueError('Unrecognized native Windows window or tray binding')
         script = script.replace(anchor, value)
+    native_icon = "const icon = getAppIconPath();\n  const savedWindowState = readWindowState();"
+    if script.count(native_icon) != 1:
+        raise ValueError("Unexpected icon lookup in native desktop")
+    script = script.replace(native_icon, native_icon.replace("getAppIconPath()", 'path70.join(process.resourcesPath, "icon.ico")'))
     main.write_text(script, encoding='utf8', newline='\n')
 
 
@@ -67,7 +71,10 @@ def main():
     parser.add_argument("--mvp", action="store_true", help="isolated device certificate edition")
     parser.add_argument("--safe-tools", action="store_true", help="separate trial profile and reviewed actions")
     parser.add_argument("--rcedit", type=Path, help="optional pinned Windows rcedit executable for the staged desktop copy")
+    parser.add_argument("--desktop-account", action="store_true", help="enable the account window for a registered Windows device")
     args = parser.parse_args()
+    if args.desktop_account and not (args.mvp and args.safe_tools and args.rcedit):
+        parser.error("--desktop-account requires --mvp, --safe-tools and --rcedit")
     if args.rcedit and not (args.mvp and args.safe_tools):
         parser.error("--rcedit requires the branded MVP workspace")
     src = Path(__file__).resolve().parent
@@ -177,7 +184,7 @@ const indexUrl =""") + "\n}\n"
                 raise ValueError("incompatible desktop brand entry")
             entry=entry.replace(needle,"""const webTrial=process.argv.includes('--pa-web-trial')
 if (!webTrial && process.platform === 'win32') {
-  const appId = 'Xiaotuan.PersonalAgent.Desktop'
+  const appId = 'Xiaotuan.PersonalAgent.Windows'
   const icon = path.join(process.resourcesPath, 'icon.ico')
   const launcher = path.join(process.env.LOCALAPPDATA, 'PersonalAgent', 'MvpAccess', 'Xiaotuan.exe')
   app.setAppUserModelId(appId)
@@ -185,11 +192,12 @@ if (!webTrial && process.platform === 'win32') {
     const brand = () => {
       if (win.isDestroyed()) return
       win.setIcon(icon)
-      win.setAppDetails({appId, appIconPath:launcher, appIconIndex:0,
+      win.setAppDetails({appId, appIconPath:icon, appIconIndex:0,
         relaunchCommand:'"' + launcher + '"', relaunchDisplayName:'小团'})
     }
     brand()
     win.once('ready-to-show', brand)
+    win.on('show', brand)
   })
 }
 if(webTrial) {
@@ -221,12 +229,15 @@ if(webTrial && !process.argv.includes('--pa-enroll-device')) {
         manifest["desktop_brand"] = {"name": "小团", "icon": digest(dist / "xiaotuan.ico"),
                                      "logo": digest(dist / "xiaotuan.png"),
                                      "binary": digest(dest / "Hermes.exe"),
-                                     "app_id": "Xiaotuan.PersonalAgent.Desktop",
+                                     "app_id": "Xiaotuan.PersonalAgent.Windows",
                                      "native_main": digest(dist / "electron-main.mjs")}
         if args.rcedit:
             manifest["desktop_brand"]["launcher"] = digest(dest / "Xiaotuan.exe")
             manifest["desktop_brand"]["script"] = digest(src / "Open-Mvp.ps1")
     (dest / "resources/platform-release.json").write_text(json.dumps(manifest, indent=2), "utf8")
+    if args.desktop_account:
+        from owner_bundle import enable
+        enable(dest)
     print("Gateway-only desktop assembled, no endpoint credentials embedded")
 
 

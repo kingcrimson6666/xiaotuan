@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>小团</title>
+  <link href="./owner.css" rel="stylesheet">
+  <script defer src="./owner-ui.js"></script>
+</head>
+<body>
+<main>
+  <section id="login" hidden>
+    <header><img src="./dist/xiaotuan.png" alt=""><h1>登录小团</h1><p>和手机共用一个账号，接着上次的对话。</p></header>
+    <form id="signin" autocomplete="off">
+      <label for="alias">手机号或邮箱</label>
+      <input id="alias" type="text" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <label for="secret">密码</label>
+      <input id="secret" type="password" required maxlength="256" autocomplete="off">
+      <label class="remember"><input type="checkbox" id="keep" checked>在此电脑上自动登录</label>
+      <button class="primary" type="submit">登录</button>
+    </form>
+    <details><summary>登录遇到问题？</summary>
+      <p>使用已绑定的手机号或邮箱。若要首次绑定，请在这台电脑上运行「小团账号绑定」。</p>
+    </details>
+  </section>
+  <section id="account" hidden>
+    <header><img src="./dist/xiaotuan.png" alt=""><h1>小团账号</h1><p>已在此电脑登录</p></header>
+    <button class="row" id="manage"><span>设备管理</span></button>
+    <button class="row" id="edit"><span>修改密码</span></button>
+    <button class="row warn" id="leave"><span>退出登录</span></button>
+  </section>
+  <section id="password" hidden>
+    <button class="back">返回</button><h2>修改密码</h2>
+    <p>新密码将用于电脑和手机。修改后请在这台电脑上重新登录，已授权的手机仍可使用。</p>
+    <form id="change" autocomplete="off">
+      <label for="old">当前密码</label><input id="old" type="password" required maxlength="256" autocomplete="off">
+      <label for="fresh">新密码</label><input id="fresh" type="password" required maxlength="256" placeholder="6 至 128 个字符" autocomplete="new-password">
+      <label for="repeat">再次输入新密码</label><input id="repeat" type="password" required maxlength="256" autocomplete="new-password">
+      <button class="primary" type="submit">保存并重新登录</button>
+    </form>
+  </section>
+  <section id="devices" hidden>
+    <button class="back">返回</button><h2>设备管理</h2>
+    <p>这些设备可以访问你的云电脑。撤销手机授权后，该手机需要重新登记。</p>
+    <div id="list" aria-live="polite"></div>
+    <button class="minor" id="refresh">刷新设备</button>
+  </section>
+  <section id="confirm" hidden>
+    <h2 id="question"></h2><p id="note"></p>
+    <button id="yes" class="primary danger"></button>
+    <button id="no" class="minor">取消</button>
+  </section>
+  <div id="notice" aria-live="polite" role="status"></div>
+</main>
+</body></html>

@@ -85,3 +85,18 @@ id_ed25519
 *.secret
 *.secrets
 *.keychain
+# Device identity, account cache and deployment-specific public pins
+xiaotuan-owner-*.bin*
+*owner*pins*.json
+*owner*public*.json
+*.key.pub
+*.priv
+network.json
+gateway-client.json
+owner.json
+mvp-device-*.bin*
+mvp-device-*.pub
+MvpProfile/
+MvpCheckProfile/
+MvpHome/
+MvpCheckHome/

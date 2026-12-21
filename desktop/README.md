@@ -39,6 +39,14 @@ $env:XT_HERMES_DESKTOP_DIST = (Resolve-Path ../hermes-source/apps/desktop/dist).
 python -B -m unittest discover -s tests -p 'test_desktop_*.py' -v
 ```
 
+## 可选的账号窗口
+
+[登录会话](../platform/desktop/owner-session.mjs)使用已登记的设备身份和 Electron 安全存储。账号窗口由[独立的主进程模块](../platform/desktop/owner-window.mjs)管理。桌面包启用该模块后，侧栏头像打开账号与安全窗口，齿轮打开设置。未启用的构建显示品牌标识和齿轮。
+
+- 在完整的上游副本中可以先执行 `node scripts/bundle-electron-main.mjs --dev`（工作目录为上游的 `apps/desktop`），生成原生适配测试需要的文件。
+- [组装器](../platform/desktop/assemble.py)的 `--desktop-account` 选项要求 `--mvp --safe-tools --rcedit` 和受支持的基础包。旧版本标记是基础包兼容性检查的一部分。原生适配测试生成的两个文件本身不足以组装完整安装包。
+- [首次绑定工具](../platform/desktop/BindOwner.cs)与日常登录分开。管理端预先配置可信 SSH 别名、身份文件与服务器主机密钥，再用 `XT_BIND_SSH_HOST` 指定别名。工具以标准输入调用固定的 `xt-owner-bind` 命令。服务器侧约定见[账号说明](https://github.com/kingcrimson6666/xiaotuan-gateway/tree/main/identity)。
+
 ## 分发范围
 
 渲染产物还需要原生主进程、preload、已登记的设备身份与受支持的基础构建。打包代码保留了基础版本和文件摘要检查。本仓库不提供原内测安装器、已登记设备、可复用登录凭据或 Windows 发布签名。仅需理解会话分派时可直接运行 [Web 演示](../README.md#本地演示)。

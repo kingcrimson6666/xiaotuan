@@ -199,6 +199,12 @@ it('places files next to their own text after folded rows attach or remount', as
 
 it('preserves the final text row inside a native multi-row tool response', async () => {
   stubThreadEnvironment()
+  // The native sticky prompt observes visibility even in a static transcript.
+  vi.stubGlobal('IntersectionObserver', class {
+    observe = vi.fn()
+    unobserve = vi.fn()
+    disconnect = vi.fn()
+  })
   const message = toRuntimeMessage({
     id: 'folded-tool-response',
     role: 'assistant',

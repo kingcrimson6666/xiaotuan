@@ -30,6 +30,15 @@ export async function enroll(profile, secure) {
   await writeFile(join(profile, 'mvp-device-v1.pub'), pub, {mode:0o600})
 }
 
+export async function deviceIdentity(config, secure, profile) {
+  protectedStore(secure)
+  const [ca,cert,encrypted] = await Promise.all([readFile(config.loginCA),
+    readFile(join(profile,'mvp-device-v1.crt')),readFile(join(profile,keyFile))])
+  const key = secure.decryptString(encrypted)
+  if (!new X509Certificate(cert).checkPrivateKey(createPrivateKey(key))) throw failed()
+  return {ca,cert,key}
+}
+
 export function deviceCredentials(config, {secure, profile}, exchange = redeem) {
   const target = new URL(config.deviceLogin)
   const gateway = new URL(config.url)
@@ -41,11 +50,7 @@ export function deviceCredentials(config, {secure, profile}, exchange = redeem) 
   let active, current, expires = 0
   async function obtain() {
     const started = Date.now()
-    const [ca,cert,encrypted] = await Promise.all([readFile(config.loginCA),
-      readFile(join(profile,'mvp-device-v1.crt')),readFile(join(profile,keyFile))])
-    const key = secure.decryptString(encrypted)
-    if (!new X509Certificate(cert).checkPrivateKey(createPrivateKey(key))) throw failed()
-    const value = await exchange(target, {ca,cert,key})
+    const value = await exchange(target, await deviceIdentity(config,secure,profile))
     if (value?.token_type !== 'Bearer' || !Number.isInteger(value.expires_in) ||
       value.expires_in < 60 || value.expires_in > 900 ||
       typeof value.access_token !== 'string' || !/^[A-Za-z0-9._-]{20,4096}$/.test(value.access_token)) throw failed()
@@ -61,10 +66,11 @@ export function deviceCredentials(config, {secure, profile}, exchange = redeem) 
   }
 }
 
-function redeem(url, identity) {
+export function redeem(url, identity, session, denied) {
   return new Promise((resolve, reject) => {
     const req = request(url, { ...identity, method:'POST', agent:false, minVersion:'TLSv1.3',
-      rejectUnauthorized:true, headers:{'Content-Length':0}, signal:AbortSignal.timeout(12000) }, res => {
+      rejectUnauthorized:true, headers:{'Content-Length':0,...(session?{'X-Xiaotuan-Session':session}:{})}, signal:AbortSignal.timeout(12000) }, res => {
+      if (session && (res.statusCode === 401 || res.statusCode === 403)) denied?.()
       if (res.statusCode !== 200 || res.headers['content-type'] !== 'application/json') {
         res.resume(); reject(failed()); return
       }

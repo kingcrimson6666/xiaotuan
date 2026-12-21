@@ -46,9 +46,30 @@ namespace Xiaotuan {
       IPropertyStore store;
       SHGetPropertyStoreFromParsingName(stagedLink,IntPtr.Zero,2,ref iid,out store);
       var key=Key(5);
-      var v=new Value{vt=31,ptr=Marshal.StringToCoTaskMemUni("Xiaotuan.PersonalAgent.Desktop")};
+      var v=new Value{vt=31,ptr=Marshal.StringToCoTaskMemUni("Xiaotuan.PersonalAgent.Windows")};
       try{store.SetValue(ref key,ref v);store.Commit();}
       finally{PropVariantClear(ref v);Marshal.ReleaseComObject(store);}
+    }
+    static void Write(IPropertyStore store,uint id,string value) {
+      var key=Key(id);
+      var v=new Value{vt=31,ptr=Marshal.StringToCoTaskMemUni(value)};
+      try {store.SetValue(ref key,ref v);}finally{PropVariantClear(ref v);}
+    }
+    // Each top-level window has its own Shell property store. Publish the
+    // icon and relaunch metadata before the identity that groups its button.
+    public static void UpdateRunningIcon(IntPtr hwnd,string icon) {
+      if(!System.IO.File.Exists(icon) || !icon.EndsWith(".ico",StringComparison.OrdinalIgnoreCase))
+        throw new ArgumentException("Expected the installed Xiaotuan icon");
+      string id=Window(hwnd,5);
+      if(id!="Xiaotuan.PersonalAgent.Desktop" && id!="Xiaotuan.PersonalAgent.Windows")
+        throw new ArgumentException("Not a Xiaotuan desktop window");
+      IPropertyStore store;
+      SHGetPropertyStoreForWindow(hwnd,ref iid,out store);
+      try {
+        Write(store,3,icon+",0");
+        Write(store,5,"Xiaotuan.PersonalAgent.Windows");
+        store.Commit();
+      } finally {Marshal.ReleaseComObject(store);}
     }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);

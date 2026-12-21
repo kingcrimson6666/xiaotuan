@@ -34,4 +34,4 @@ Run `python -B demo.py` from the repository root. Open the local URL and enter t
 
 This repository excludes private workspace credentials and pilot installers.
 
-[Security](SECURITY.md) · [Upstream and third-party notices](THIRD_PARTY.md)
+[Portfolio use and rights](LICENSE.md) · [Security](SECURITY.md) · [Upstream and third-party notices](THIRD_PARTY.md)

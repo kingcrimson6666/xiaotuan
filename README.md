@@ -34,4 +34,4 @@ Hermes 提供智能体的运行循环和工具框架。小团在此基础上组�
 
 演示与私人工作区相互独立。仓库不含内测安装包或访问凭据。
 
-[安全说明](SECURITY.md) · [上游项目与第三方声明](THIRD_PARTY.md)
+[展示用途与授权边界](LICENSE.md) · [安全说明](SECURITY.md) · [上游项目与第三方声明](THIRD_PARTY.md)

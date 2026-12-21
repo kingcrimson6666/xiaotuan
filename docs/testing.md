@@ -91,3 +91,18 @@ python -B -S tools/bench_store.py
 | 空关键词前 50 条 | 2 | 2 | 3.962 / 4.094 ms | 3.483 / 3.625 ms |
 
 本次对照在同一 Windows 开发机、Python 3.10.4、同一合成数据库上交替执行两版代码，以上三项分别核对输出一致。数据仅反映该夹具的本地查询，不含 API 网络、页面渲染或模型推理。
+
+## 一次本地验证记录
+
+2026-12-21，产品 [cac0b95](https://github.com/kingcrimson6666/xiaotuan/commit/cac0b956b3866204934e5c49522ad56e4a5ee728) 与网关 [697c423](https://github.com/kingcrimson6666/xiaotuan-gateway/commit/697c42343480d7e7ea843b4c908f897dff3a1c17)。以下为开发机上的复核记录，GitHub Actions 的状态请以[对应工作流](https://github.com/kingcrimson6666/xiaotuan/actions/workflows/ci.yml)为准。
+
+| 环境 | 检查与结果 |
+| --- | --- |
+| Ubuntu 22.04，Python 3.10.12 | 标准库演示和 Ruff 通过。554 条 Python 用例中 552 条通过，2 条需要原生桌面产物，已移到 Windows 补测 |
+| Windows，Node.js 24 | 24 条 Node 用例通过。4 条桌面桥接与打包测试通过，包含 Linux 跳过的 2 条。用临时资料目录运行 Electron |
+| [桌面渲染](../desktop/README.md) | 固定上游源码的类型检查、90 条组件测试、Vite 构建与 15 个布局场景通过。另验证了带账号窗口的临时包组装 |
+| Chromium 内核浏览器 | 6 组本地流程通过，覆盖会话恢复、已读、记忆纠错与模拟审批 |
+| [Android](../android/README.md)，JDK 17，SDK 35 | 19 条核心测试、调试构建、仪器测试包构建及 Lint 通过。额外构建模拟器版和测试证书版，地址与证书不符时构建按预期拒绝 |
+| 两仓联验 | 通过提交后断线、同一请求重试、双话题并行、同话题排序、两设备回放与模拟审批去重 |
+
+测试没有使用私人工作区、真实邮件或付费模型。Android 仪器测试包只进行了构建。本记录不涵盖实体手机、移动网络切换或长时间稳定性。

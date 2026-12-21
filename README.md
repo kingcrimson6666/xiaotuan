@@ -9,6 +9,7 @@
 <p align="center">
   <a href="README.en.md">English</a> ·
   <a href="docs/architecture.md">架构设计</a> ·
+  <a href="docs/engineering.md">断线恢复案例</a> ·
   <a href="docs/testing.md">验证手册</a> ·
   <a href="https://github.com/kingcrimson6666/xiaotuan-gateway">接入网关</a>
 </p>
@@ -30,5 +31,7 @@ Hermes 提供智能体的运行循环和工具框架。小团在此基础上组�
 ## 本地演示
 
 在仓库根目录运行 `python -B demo.py`，按终端提示打开本机地址并输入临时令牌。演示使用临时工作区和脚本回复，无需模型密钥或网关。请使用虚构数据，按 `Ctrl+C` 退出。
+
+演示与私人工作区相互独立。仓库不含内测安装包或访问凭据。
 
 [安全说明](SECURITY.md) · [上游项目与第三方声明](THIRD_PARTY.md)

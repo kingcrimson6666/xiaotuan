@@ -9,6 +9,7 @@
 <p align="center">
   <a href="README.md">简体中文</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/engineering.md">Recovery case (Chinese)</a> ·
   <a href="docs/testing.md">Testing</a> ·
   <a href="https://github.com/kingcrimson6666/xiaotuan-gateway/blob/main/README.en.md">Gateway</a>
 </p>
@@ -30,5 +31,7 @@ Hermes provides the agent loop and tool framework. Xiaotuan manages context arou
 ## Local demo
 
 Run `python -B demo.py` from the repository root. Open the local URL and enter the temporary token printed in the terminal. The demo uses a temporary workspace and scripted replies, so it needs neither a model key nor a gateway. Use fictional data and press `Ctrl+C` to exit.
+
+This repository excludes private workspace credentials and pilot installers.
 
 [Security](SECURITY.md) · [Upstream and third-party notices](THIRD_PARTY.md)

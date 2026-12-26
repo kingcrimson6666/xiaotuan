@@ -147,7 +147,7 @@ async def register_local(reader, writer, grants, account, helper_uid):
         await writer.wait_closed()
 
 
-def native_application(upstream, grants, *, upstream_socket=None, safe_tools=False):
+def native_application(upstream, grants, *, upstream_socket=None, safe_tools=False, owner_access=None):
     """Forward a small native chat surface to one privately bound gateway."""
     from aiohttp import ClientError, ClientSession, ClientTimeout, TraceConfig, UnixConnector, WSMsgType, web
 
@@ -202,6 +202,10 @@ def native_application(upstream, grants, *, upstream_socket=None, safe_tools=Fal
                     raise web.HTTPForbidden()
                 await client_ws.prepare(request)
                 pending = {}
+                owner = None
+                if owner_access is not None:
+                    from .native_control import OwnerChannel
+                    owner = OwnerChannel(owner_access, lease, client, upstream, client_ws.send_str)
                 relay_id_prefix = secrets.token_hex(16) + "-"
                 relay_sequence = 0
 
@@ -220,6 +224,21 @@ def native_application(upstream, grants, *, upstream_socket=None, safe_tools=Fal
                             frame = json.loads(message.data)
                         except ValueError:
                             break
+                        if owner is not None and isinstance(frame, dict) and frame.get("method") in (
+                                "xt.owner.hello", "xt.owner.invoke"):
+                            try:
+                                extra = await owner.process(frame)
+                                if extra is not None and not str(extra["id"]).startswith(relay_id_prefix):
+                                    if len(pending)>=96:
+                                        raise ValueError()
+                                    track(extra,extra["id"],"owner-rpc",None)
+                                    await owner_ws.send_json(extra)
+                            except (ValueError, TypeError, KeyError, OSError, RecursionError) as exc:
+                                uid = frame.get("id")
+                                if isinstance(uid, str) and len(uid) <= 80:
+                                    print("native_owner_access",type(exc).__name__,flush=True)
+                                    await client_ws.send_json(owner.failure(uid,exc))
+                            continue
                         clean = permitted_frame(frame, safe_tools=safe_tools)
                         if clean is not None and not str(clean["id"]).startswith(relay_id_prefix):
                             if clean["method"] in READINESS or clean["method"] in ("session.resume", "session.transcript"):
@@ -229,10 +248,22 @@ def native_application(upstream, grants, *, upstream_socket=None, safe_tools=Fal
                             await owner_ws.send_json(clean)
                         elif isinstance(frame, dict) and type(frame.get("id")) in (str, int):
                             await client_ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "error": {
-                                "code": -32601, "message": "原生动作超出试用权限"}})
+                                "code": -32601, "message": "当前云端会话未开放这项操作。"}})
 
                 async def project(packet, request):
                     client_id, method, sid, projection = request
+                    if method=="owner-rpc":
+                        from .native_control import public_result
+                        sanitized={"jsonrpc":"2.0","id":client_id}
+                        try:
+                            if "error" in packet:
+                                sanitized["error"]=public_result(packet["error"])
+                            else:
+                                sanitized["result"]=public_result(packet.get("result"))
+                        except ValueError:
+                            sanitized["error"]={"code":-32000,"message":"返回内容过深。"}
+                        await client_ws.send_json(sanitized)
+                        return
                     if method in READINESS:
                         await client_ws.send_json(readiness_response(packet, client_id, method))
                         return
@@ -282,6 +313,8 @@ def native_application(upstream, grants, *, upstream_socket=None, safe_tools=Fal
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+                    if owner is not None:
+                        await owner.close()
                     await client_ws.close(code=1008, message=b"Lease ended")
                 return client_ws
 
@@ -314,6 +347,7 @@ def main():
     parser.add_argument("--helper-uid", required=True, type=int)
     parser.add_argument("--account", required=True)
     parser.add_argument("--safe-tools", action="store_true")
+    parser.add_argument("--owner-access", type=Path)
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--upstream-socket", required=True, type=Path)
     parser.add_argument("--port", required=True, type=int)
@@ -322,7 +356,17 @@ def main():
     grants = NativeGrants(authority.device_active)
     if not args.upstream_socket.is_absolute():
         parser.error("--upstream-socket must be an absolute local socket path")
-    app = native_application(args.upstream, grants, upstream_socket=args.upstream_socket, safe_tools=args.safe_tools)
+    owner_access = None
+    if args.owner_access:
+        from .native_control import OwnerAccess
+        from .native_workspace import NativeWorkspace
+        from deploy.native_desktop_session import read_config
+        config = read_config(args.owner_access)
+        if not args.safe_tools or config["gateway_transport"]["gateway_socket"] != str(args.upstream_socket):
+            parser.error("owner controls need the authenticated workspace")
+        owner_access = OwnerAccess(config, local=NativeWorkspace(config))
+    app = native_application(args.upstream, grants, upstream_socket=args.upstream_socket, safe_tools=args.safe_tools,
+                             owner_access=owner_access)
 
     async def registration(_):
         server = await asyncio.start_unix_server(lambda r, w: register_local(r, w, grants, args.account, args.helper_uid),

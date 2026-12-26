@@ -30,6 +30,26 @@ npm test
 
 Linux 专用测试涉及 Unix 套接字、内核对端身份、进程组和文件权限。请用普通用户在独立开发环境中执行。桌面桥接和打包的两项用例依赖指定版本的构建产物，默认跳过，见 [Windows 说明](../desktop/README.md)。Windows 上无法执行的 Linux 用例需要在 Linux 环境补测。
 
+## Windows 原生管理回归
+
+完整测试包含桌面账号升级、工具目录、权限校验、设置、文件、Git、MCP 和任务看板。若只修改了其中一个模块，可以先在仓库根目录运行相关子集。
+
+```sh
+python -B -m unittest discover -s tests -p 'test_native_*.py' -v
+python -B -m unittest discover -s tests -p 'test_owner_upgrade.py' -v
+python -B -m unittest discover -s tests -p 'test_workspace_install.py' -v
+npm test
+```
+
+建议同时验证以下场景。
+
+- 使用 Python 3.10 和当前云端版本分别请求无查询参数的接口。空查询应成功，缺少等号、重复字段和格式错误的查询仍须拒绝。
+- 在 Git 2.34 和支持 NUL 分隔输出的新版 Git 中检查分支、中文工作树名和带空格的路径。测试只使用临时仓库，不执行远程推送。
+- 对比基础工具与所有者授权后的工具目录。基础配置不能启用额外工具，扩展配置应完整、无重复，探测用工具不能出现在任何用户目录中。
+- 使用[固定版本的桌面源码](../desktop/README.md)生成独立渲染目录，再执行界面回归。桌面升级测试使用合成的旧包，校验账号模块与构建清单。真实设备、厂商账号、计费和外部投递需单独验证。
+
+界面入口与当前支持范围见[原生兼容性说明](native-compatibility.md)。
+
 ## 迁移与记忆评测
 
 [迁移回归](../tests/test_security_restore.py)在临时目录生成两个测试账号、一个继承隐私限制前的索引片段、提醒和待审批草稿。它调用实际的备份与迁移程序，再检查两次重启后的状态。合成的历史状态只能验证所覆盖的场景。完整旧版本迁移仍需单独保留受控的历史快照。

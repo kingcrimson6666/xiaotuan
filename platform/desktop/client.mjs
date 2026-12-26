@@ -11,7 +11,7 @@ const allowed = new Set(['/api/profiles', '/api/profiles/active', '/api/profiles
 const unavailable = () => Error('平台连接不可用，请重新连接')
 const max = 4 * 1024 * 1024
 
-export function createClient({ url, ca, token, pairingCode, batch = false, onChange = () => {} }) {
+export function createClient({ url, ca, token, pairingCode, batch = false, onChange = () => {}, controls }) {
   const endpoint = new URL(url)
   if (endpoint.protocol !== 'https:' || endpoint.origin !== url) throw Error('平台地址必须是 HTTPS 源')
   const https = new Agent({ keepAlive:true, ca, rejectUnauthorized:true, maxSockets:20, maxFreeSockets:5 })
@@ -162,6 +162,24 @@ export function createClient({ url, ca, token, pairingCode, batch = false, onCha
       res.end(JSON.stringify(value.body))
     } catch { res.writeHead(403).end('{}') }
   }
+  async function controlSocket() {
+    const key=await authenticated()
+    if (closed) throw unavailable()
+    return new Promise((resolve,reject)=>{
+      const remote=new WebSocket('wss://' + endpoint.host + '/api/ws', [protocol], {
+        ca, rejectUnauthorized:true, perMessageDeflate:false, handshakeTimeout:15000, maxPayload:max,
+        headers:{ Authorization:'Bearer ' + key }
+      })
+      active.add(remote)
+      remote.once('open',()=>{
+        if(closure() || remote.protocol!==protocol){ remote.terminate();return }
+        resolve(remote)
+      })
+      function closure(){return closed || remote.readyState!==WebSocket.OPEN}
+      remote.once('close',()=>{active.delete(remote);reject(unavailable())})
+      remote.on('error',()=>{remote.terminate();reject(unavailable())})
+    })
+  }
   async function upgrade(req, socket, head) {
     socket.on('error', () => socket.destroy())
     try {
@@ -188,12 +206,17 @@ export function createClient({ url, ca, token, pairingCode, batch = false, onCha
             to.send(data, { binary:false }, err => { if (err) to.terminate() })
           }
           local.on('error', () => local.terminate())
-          local.on('message', (data, binary) => forward(remote,data,binary))
+          const owner=controls?.bind(remote)
+          local.on('message', (data, binary) => {
+            if (!binary && owner?.forward(data,local)) return
+            forward(remote,data,binary)
+          })
           remote.on('message', (data, binary) => {
+            if (!binary && owner?.consume(data,local)) return
             if (!binary) return forward(local,data,false)
             if (remote.protocol !== batchProtocol) return remote.terminate()
             try {
-              for (const frame of splitBatch(data)) forward(local,frame,false)
+              for (const frame of splitBatch(data)) if (!owner?.consume(frame,local)) forward(local,frame,false)
             } catch { remote.terminate() }
           })
           local.on('close', () => remote.terminate())
@@ -227,6 +250,7 @@ export function createClient({ url, ca, token, pairingCode, batch = false, onCha
     clearTimeout(retry); clearTimeout(changeTimer)
     grants.clear()
     eventSocket?.terminate()
+    controls?.close()
     for (const conn of active) conn.terminate()
     bridge.close()
     server?.closeAllConnections();server?.close()
@@ -234,6 +258,10 @@ export function createClient({ url, ca, token, pairingCode, batch = false, onCha
   }
   return {
     descriptor() { return opening ||= connect().finally(() => { opening = null }) },
+    async nativeOwner(op) {
+      if (closed || !controls) throw unavailable()
+      return controls.request(op,controlSocket)
+    },
     async ticket(target,kind) {
       if (closed || !client || !target?.personalAgentCloud || target.api_origin !== client.baseUrl ||
           target.instance_id !== client.gatewayEndpoint.instance_id || (target.cloudProfile || 'default') !== 'default' ||

@@ -29,6 +29,7 @@ function windowFor(parent){
   w.loadURL(url).catch(()=>{if(!w.isDestroyed())w.destroy()})
   return w
 }
+export function ownerActive(){return !!account?.active() && !shuttingDown}
 export function ownerCredentials(){
   if(!account||!account.active()||shuttingDown)throw Error('请先登录小团')
   return account.token()

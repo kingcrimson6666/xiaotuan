@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 
 import { api, CloudError, type Payload } from './cloud-api'
+import { $nativeRequests, NativeRequests } from './cloud-native-requests'
 import './cloud-transfer.js'
 
 import { DeskHeader, DeskSearch, matches, NothingFound, stampCN } from './cloud-desk'
@@ -331,6 +332,7 @@ function OutlookControl({status,disabled}:{status:NonNullable<Capability['outloo
 }
 
 export function CloudSecurityPage() {
+  const native = useStore($nativeRequests)
   const { enabled, paused, rows, next, count, error, devices, deviceId, connectorEnabled,
     revision, updatesSince, outlook, reportConnectors } = useStore($cloudSecurity)
   const lastRevision = useRef(revision)
@@ -538,6 +540,9 @@ export function CloudSecurityPage() {
     if (revocation && await write('security/controls', revocation)) setRevocation(null)
   }
 
+  if (!enabled && (native.pending.length || native.history.length)) {
+    return <div className="min-w-0 overflow-auto p-5"><NativeRequests /></div>
+  }
   if (!enabled) return <div className="p-4 text-sm" role="status">此工作区未启用审批。</div>
   const approvals = approvalRows([...rows,...extraApprovals])
   const events = uniqueRows([...activity,...extraEvents])
@@ -571,12 +576,13 @@ export function CloudSecurityPage() {
   const revocationChanged = revocation && (revokingDevice
     ? !devices.some(device => device.id === revocation.target_id && device.active)
     : connectorEnabled !== true)
-  const waiting = Math.max(count, approvals.filter(row => row.status === 'pending').length)
-  const headline = error ? '审批状态暂时无法更新' : paused ? '外部动作已暂停'
+  const waiting = Math.max(count, approvals.filter(row => row.status === 'pending').length) + native.pending.length
+  const headline = error || native.offline ? '部分审批状态暂时无法更新' : paused && !native.pending.length ? '外部动作已暂停'
     : waiting ? '有 ' + waiting + ' 个动作待你审阅' : '目前没有待审批的动作'
   return <section aria-label={securityTitle} className="pa-desk pa-security">
     <div className="pa-frame">
       <DeskHeader id="security" title={securityTitle} caption={headline + '。请逐项核对目标和内容。'} />
+      <NativeRequests />
       {(issue || error) && <div role="alert" className="pa-issue"><ErrorBanner>{issue || error}</ErrorBanner></div>}
       <div className="pa-security-tools">
         <details className="pa-draft" onToggle={event => { if (event.currentTarget.open) void readSources() }}>

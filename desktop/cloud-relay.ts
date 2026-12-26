@@ -1,9 +1,15 @@
-// Only the dedicated build is fronted by the restricted relay. It provides
-// transcripts on session.resume, but no configuration or session REST API.
+// Chat uses the restricted protocol on every release. Management is a separate
+// device-bound capability and never changes the default chat permissions.
 export function restrictedCloudRelay(): boolean {
   if (typeof window === 'undefined') return false
   const bridge = (window as Window & { personalAgentCloud?: { restrictedRelay?: boolean } }).personalAgentCloud
   return bridge?.restrictedRelay === true
+}
+
+export function nativeManagement(): boolean {
+  if (!restrictedCloudRelay()) return false
+  const bridge = (window as Window & { personalAgentCloud?: { nativeManagement?: boolean } }).personalAgentCloud
+  return bridge?.nativeManagement === true
 }
 
 const localeKey = 'personal-agent.joint.display.language'

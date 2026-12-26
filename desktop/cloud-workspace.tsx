@@ -30,6 +30,7 @@ import { api, CloudError, parseRecap, recapGroups, type RecapEntry, readMainTime
 import { TIMELINE_REVEAL_EVENT, type TimelineRevealRequest } from '@/components/assistant-ui/thread/timeline-data'
 import { useSearchTarget } from './cloud-search-state'
 import { restrictedCloudRelay } from './cloud-relay'
+import { $nativeRequests, startNativeRequests } from './cloud-native-requests'
 import { $directory, $directoryRefresh, cancelPendingOpen, CloudDirectoryPage, directoryRoute, openCloudConversation, publishDirectory, resetCloudDirectory } from './cloud-inbox'
 export { parseRecap, readMainTimeline } from './cloud-api'
 import { AssistantPanel, assistantSections } from './cloud-assistant'
@@ -823,10 +824,12 @@ function CloudAssistantPage({ section }: { section: (typeof assistantSections)[n
 export function registerCloudWorkspace() {
   let stopWatching = watchMainBinding()
   let stopSecurity = startCloudSecurityPolling()
+  let stopNative = startNativeRequests()
   const unscope = mainScope.listen(() => {
-    stopWatching(); stopSecurity()
+    stopWatching(); stopSecurity(); stopNative()
     stopWatching = watchMainBinding()
     stopSecurity = startCloudSecurityPolling()
+    stopNative = startNativeRequests()
   })
   const dispose = registry.registerMany([
     { id: 'personal-agent-page', area: 'routes', title, data: { path: route }, render: () => <CloudWorkspace /> },
@@ -837,7 +840,7 @@ export function registerCloudWorkspace() {
     { id: 'personal-agent-main-row', area: 'sidebar.sessions.header', title: '个人助理', render: () => <AssistantNavigation /> }
   ])
   if (!location.hash || location.hash === '#/') location.hash = route
-  return () => { unscope(); stopWatching(); stopSecurity(); dispose(); $privateMainSessionId.set(null) }
+  return () => { unscope(); stopWatching(); stopSecurity(); stopNative(); dispose(); $privateMainSessionId.set(null) }
 }
 
 function SecurityWorkspace() {
@@ -854,8 +857,10 @@ const assistantLinks = [{ path: route, label: title, icon: 'comment-discussion' 
 function AssistantNavigation() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
-  const { enabled, count: pending } = useStore($cloudSecurity)
-  const links = enabled ? [...assistantLinks, { path: securityPath, label: pending ? `${securityTitle}（${pending}）` : securityTitle, icon: 'shield' }] : assistantLinks
+  const { enabled, count } = useStore($cloudSecurity)
+  const nativeCount = useStore($nativeRequests).pending.length
+  const pending = count + nativeCount
+  const links = enabled || nativeCount ? [...assistantLinks, { path: securityPath, label: pending ? securityTitle + '（' + pending + '）' : securityTitle, icon: 'shield' }] : assistantLinks
   return <nav aria-label="个人助理" className="pa-sidebar-nav">
     {links.map(link => {
       const Icon = assistantIcons[link.icon as keyof typeof assistantIcons] || MessageSquare

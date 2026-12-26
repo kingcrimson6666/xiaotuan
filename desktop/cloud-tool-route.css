@@ -1,0 +1,39 @@
+.xt-tool-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.xt-tool-switch {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 2px;
+  padding: 3px;
+  margin: 12px 8px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  -webkit-app-region: no-drag;
+}
+.xt-tool-switch button {
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 5px 14px;
+  color: var(--muted-foreground);
+  border-radius: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.xt-tool-switch button[aria-pressed=true] {
+  background: var(--background, Canvas);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
+  color: var(--foreground, CanvasText);
+  font-weight: 550;
+}
+.xt-tool-switch button:hover { color: var(--foreground, CanvasText); }
+.xt-tool-switch button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.xt-tool-content { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.xt-tool-pending { padding: 2rem; font-size: 13px; text-align: center; color: var(--muted-foreground); }

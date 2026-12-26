@@ -30,10 +30,11 @@ def decode(value, limit):
 
 class CredentialTransport:
     """Only the local authenticated model proxy can ask for a completion."""
-    def __init__(self, config, secret, network):
+    def __init__(self, config, secret, network, *, directory=None):
         if not _CREDENTIAL.fullmatch(secret):
             raise ValueError("invalid inference credential")
         self.config, self.secret, self.network = config, secret, network
+        self.directory = directory
 
     def validate(self, req):
         if type(req) is not dict or set(req) != {"completion"}:
@@ -60,10 +61,24 @@ class CredentialTransport:
         content_type = "text/event-stream" if stream else "application/json"
         conn = None
         try:
-            conn = self.network(self.config.host, 443)
-            conn.request("POST", ROUTE, body=packet, headers={
+            host,route,secret,wire=self.config.host,ROUTE,self.secret,packet
+            selection=self.directory.selected() if self.directory else None
+            if selection is not None:
+                host,route,model,secret=selection
+                if secret.encode() in packet:
+                    raise ValueError()
+                # Change only the destination and model AFTER the original
+                # proxy's schema, toolset, limits and message checks. The
+                # caller's request digest continues to identify the input.
+                approved=strict_loads(packet)
+                approved["model"]=model
+                if host!="api.deepseek.com":
+                    approved.pop("thinking",None)
+                wire=json.dumps(approved,ensure_ascii=False,allow_nan=False).encode("utf8")
+            conn = self.network(host, 443)
+            conn.request("POST", route, body=wire, headers={
                 "Content-Type":"application/json", "Accept":content_type, "Accept-Encoding":"identity",
-                "Authorization":"Bearer "+self.secret})
+                "Authorization":"Bearer "+secret})
             resp = conn.getresponse()
             check_provider(resp, stream=stream)
             if (resp.status != 200 or resp.getheader("Location") or
@@ -81,7 +96,7 @@ class CredentialTransport:
                     raise ValueError()
             else:
                 raise TimeoutError()
-            if (not buf or self.secret.encode("ascii") in buf or
+            if (not buf or self.secret.encode("ascii") in buf or secret.encode("ascii") in buf or
                     getattr(resp, "length", None) not in (None,0)):
                 raise ValueError()
             return {"request_sha":hashlib.sha256(packet).hexdigest(),
@@ -121,6 +136,10 @@ def main():
     p.add_argument("--socket",type=Path,required=True)
     p.add_argument("--socket-gid",type=int,required=True)
     p.add_argument("--egress-socket",type=Path,required=True)
+    p.add_argument("--owner-directory",type=Path)
+    p.add_argument("--owner-config",type=Path)
+    p.add_argument("--owner-uid",type=int)
+    p.add_argument("--owner-gid",type=int)
     a=p.parse_args()
     if not a.config.is_absolute() or not a.egress_socket.is_absolute():
         p.error("absolute paths required")
@@ -129,7 +148,29 @@ def main():
         path=Path(os.environ["CREDENTIALS_DIRECTORY"])/"model_key"
         with path.open(encoding="ascii") as src:
             secret=src.read(514).strip()
-        broker=CredentialTransport(config,secret,connector(a.egress_socket,config.host))
+        directory=None
+        network=connector(a.egress_socket,config.host)
+        if a.owner_directory:
+            from .native_models import HOSTS, ModelDirectory
+            from .native_grant import load_pins, SignedOperation
+            from .peer_rpc import serve
+            import threading
+
+            state=a.owner_directory
+            if not (state.is_absolute() and a.owner_config and a.owner_uid and a.owner_gid
+                    and a.owner_uid not in (os.geteuid(),a.proxy_uid) and state.is_dir()
+                    and state.stat().st_uid==os.geteuid() and not state.stat().st_mode & 0o077):
+                raise ValueError()
+            os.umask(0o077)
+            network=connector(a.egress_socket,config.host,managed_hosts=HOSTS)
+            directory=ModelDirectory(state/"directory.db",config.model,network)
+            operation=SignedOperation(load_pins(a.owner_config),state/"changes.db",directory)
+            path=a.socket.with_name("owners.sock")
+            listener=serve(path,{a.owner_uid},operation,limit=370000,parallel=3)
+            os.chown(path,-1,a.owner_gid)
+            os.chmod(path,0o660)
+            threading.Thread(target=listener.serve_forever,daemon=True).start()
+        broker=CredentialTransport(config,secret,network,directory=directory)
     except (KeyError, OSError, ValueError, TypeError):
         raise SystemExit("model service not configured") from None
     run(a.socket,{a.proxy_uid},a.socket_gid,broker,limit=WIRE_LIMIT,parallel=6)

@@ -21,7 +21,7 @@ node ../../node_modules/vite/bin/vite.js build --outDir ../../dist-xiaotuan
 
 保留上游 `apps/shared`、`tests/fixtures`、工作区依赖与桌面专属依赖。桌面专属的依赖若只安装在 `apps/desktop/node_modules`，请在渲染副本中提供同版本依赖。构建脚本会复制源码但跳过已安装的依赖和构建产物。目标目录必须是尚不存在的同级目录。如果需要重跑，选择另一个新的同级目录。
 
-[构建脚本](../platform/tools/mvp_renderer.py)在副本中应用基础补丁，放入云端组件和共用样式，再应用小团界面补丁。遇到不匹配的源版本会退出。界面测试从同一份固定版本归档构建，类型检查、13 个组件测试文件及 Vite 生产构建均已验证。
+[构建脚本](../platform/tools/mvp_renderer.py)在副本中应用基础补丁，放入云端组件和共用样式，再应用小团界面补丁。遇到不匹配的源版本会退出。请从同一份固定版本归档执行类型检查、组件测试与 Vite 生产构建。
 
 ## 测试
 
@@ -46,6 +46,19 @@ python -B -m unittest discover -s tests -p 'test_desktop_*.py' -v
 - 在完整的上游副本中可以先执行 `node scripts/bundle-electron-main.mjs --dev`（工作目录为上游的 `apps/desktop`），生成原生适配测试需要的文件。
 - [组装器](../platform/desktop/assemble.py)的 `--desktop-account` 选项要求 `--mvp --safe-tools --rcedit` 和受支持的基础包。旧版本标记是基础包兼容性检查的一部分。原生适配测试生成的两个文件本身不足以组装完整安装包。
 - [首次绑定工具](../platform/desktop/BindOwner.cs)与日常登录分开。管理端预先配置可信 SSH 别名、身份文件与服务器主机密钥，再用 `XT_BIND_SSH_HOST` 指定别名。工具以标准输入调用固定的 `xt-owner-bind` 命令。服务器侧约定见[账号说明](https://github.com/kingcrimson6666/xiaotuan-gateway/tree/main/identity)。
+
+## 原生能力与升级验证
+
+参阅[原生功能入口、授权方式与验证边界](../docs/native-compatibility.md)。受管桌面保留小团主会话。设置、文件和技能等原生操作需要对应的云端服务以及已登记的桌面设备。Windows 专属能力在本机执行。
+
+对于已经启用账号窗口、尚未启用原生管理的旧内测包，可使用 [upgrade_owner.py](../platform/desktop/upgrade_owner.py) 生成独立的候选包。依次提供原安装目录、新的空路径和渲染构建目录。运行前先核对基础包与渲染源码的来源。该过程不改动正在使用的安装目录。
+
+全新组装和升级共用同一份账号模块清单。下面两条命令在仓库根目录核验会话模块、升级过程及清单中的文件摘要。升级测试会创建合成的旧版本，无需真实账号。
+
+```sh
+python -B -m unittest discover -s tests -p 'test_owner_upgrade.py' -v
+npm test
+```
 
 ## 分发范围
 

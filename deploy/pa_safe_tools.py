@@ -69,3 +69,6 @@ def register(ctx):
     from security.compute import MANAGED_TOOLS
     ctx.register_hook("pre_llm_call",turn_context)
     register_at(ctx.register_tool, Path(DEFAULT_SOCKET), FILE_TOOLS+MANAGED_TOOLS+("pa_read_source",))
+    if Path("/run/xt-owner-settings/public/options.json").is_file():
+        from deploy.native_tools import register_native
+        register_native(ctx.register_tool)

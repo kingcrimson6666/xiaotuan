@@ -81,6 +81,8 @@ def enable(dest):
         f.write(
             "\n;require('electron').contextBridge.exposeInMainWorld('xiaotuanOwner',Object.freeze({open:()=>require('electron').ipcRenderer.invoke('xt-account:open')}));\n"
         )
+    from native_bundle import install
+    install(out, meta, patch)
     meta["capabilities"].append("desktop-account-v1")
     meta["sha256"].update(
         {file: digest(out / file) for file in (*FILES, "cloud-bootstrap.mjs", "cloud-entry.mjs")}

@@ -1,0 +1,59 @@
+.xt-work {
+  --line: color-mix(in srgb,currentColor 12%,transparent);
+  --soft: color-mix(in srgb,currentColor 4%,transparent);
+  --hint: color-mix(in srgb,currentColor 62%,transparent);
+  display:flex;flex-direction:column;min-width:0;max-width:1280px;height:100%;margin:auto;
+  padding:10px clamp(12px,3.5vw,46px) 24px;color:var(--foreground);font-size:13px;
+}
+.xt-work :is(button,input,select,textarea) { -webkit-app-region:no-drag; }
+.xt-work-head,.xt-work-path,.xt-work-actions,.xt-work form,.xt-work-head>div,.xt-work button {
+  display:flex;align-items:center;gap:6px;
+}
+.xt-work-head { justify-content:space-between;gap:8px;margin:6px 0 16px;flex-wrap:wrap; }
+.xt-work h2 { font-size:18px;letter-spacing:-.35px;font-weight:600; }
+.xt-work h3 { font-size:15px;font-weight:550; }
+.xt-work button { cursor:pointer;border-radius:7px;padding:6px 9px;line-height:20px; }
+.xt-work button:hover:not(:disabled),.xt-work button[aria-pressed=true]{background:color-mix(in srgb,currentColor 8%,transparent);}
+.xt-work button[aria-pressed=true] { font-weight:550; }
+.xt-work button:disabled { opacity:.55;cursor:default; }
+.xt-work svg { flex:none;width:15px;height:15px;stroke-width:1.65; }
+.xt-work button:focus-visible,.xt-work :is(textarea,input,select):focus-visible { outline:2px solid var(--hint);outline-offset:-2px; }
+.xt-work p,.xt-work small,.xt-work-note { color:var(--hint);line-height:1.65; }
+.xt-work-note { margin:4px auto; }
+.xt-work-error { padding:9px 12px;border-radius:8px;margin-bottom:12px;background:var(--soft);color:var(--destructive); }
+.xt-work-panel { display:grid;grid-template-columns:clamp(208px,25%,300px) 1fr;border:1px solid var(--line);border-radius:14px;
+  min-height:0;flex:1;overflow:hidden; }
+.xt-work-browser { display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--soft);border-right:1px solid var(--line); }
+.xt-work-path { min-height:45px;padding:4px 8px;border-bottom:1px solid var(--line); }
+.xt-work-path span,.xt-work-tree span { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.xt-work-path span { padding:0 6px;font-weight:500;text-align:left;direction:ltr; }
+.xt-work-actions { justify-content:space-between;gap:0;padding:6px;font-size:12px; }
+.xt-work-tree { padding:6px;flex:1;overflow:auto; }
+.xt-work-tree p { padding:20px 10px;text-align:center; }
+.xt-work-tree button { width:100%;text-align:left; }
+.xt-work form { margin:8px;padding:4px 7px;background:var(--background);border:1px solid var(--line);border-radius:10px; }
+.xt-work form input { flex:1;min-width:0;padding:6px;background:transparent; }
+.xt-work-editor { display:flex;flex-direction:column;min-height:0;min-width:0;overflow:auto; }
+.xt-work-editor .xt-file-image { margin:auto; padding:16px; width:100%; min-height:0; object-fit:contain; }
+.xt-work-empty { margin:auto;padding:32px 16px;text-align:center; }
+.xt-work-empty svg { width:28px;height:28px;opacity:.5;margin:0 auto 12px; }
+.xt-work-empty p { margin:5px auto;max-width:32em; }
+.xt-work :is(textarea,pre),.xt-work-terminal { font-family:ui-monospace,Consolas,monospace;line-height:1.65; }
+.xt-work textarea { resize:none;background:transparent; }
+.xt-work-editor>textarea { width:100%;flex:1;padding:16px;min-height:90px; }
+.xt-work-output { flex:1;overflow:auto;padding:18px; }
+.xt-work-output article { margin-bottom:13px; }
+.xt-work pre { margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere; }
+.xt-work-terminal form { margin:12px;padding:7px 12px; }
+.xt-mcp-detail { display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:20px; }
+.xt-mcp-detail select,.xt-mcp-detail textarea { background:var(--background);border-radius:7px;border:1px solid var(--line);padding:9px;width:100%; }
+.xt-mcp-detail textarea { min-height:120px;resize:vertical; }
+.xt-mcp-detail button { color:var(--background);background:var(--foreground); }
+.xt-mcp-detail button:hover:not(:disabled) { color:var(--foreground); }
+@media(max-width:760px) {
+  .xt-work { padding:6px 10px 10px; }
+  .xt-work-panel { grid-template-columns:1fr;grid-template-rows:minmax(115px,35%) 1fr; }
+  .xt-work-browser { border-right:0;border-bottom:1px solid var(--line); }
+  .xt-work-actions { justify-content:start; }
+  .xt-work-head { margin:4px 0 8px; }
+}

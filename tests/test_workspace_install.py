@@ -5,7 +5,8 @@ from pathlib import Path
 import server
 from deploy.security import runtime_profile as profile
 from deploy.security import workspace_units as ws
-from security.tool_protocol import CATALOG
+from deploy.security.native_profile import runtime_tool_config
+from security.tool_protocol import CATALOG, NATIVE_TOOLS
 
 
 class WorkspaceInstallTests(unittest.TestCase):
@@ -29,13 +30,23 @@ class WorkspaceInstallTests(unittest.TestCase):
             server.enable_managed_tools(self.config,"user-b")
 
     def test_derived_profile_matches_tool_catalogue(self):
-        self.assertEqual(set(profile.NAMES),set(CATALOG)-{"pa_probe"})
+        base = {"allowed_tools": list(profile.NAMES)}
+        managed = runtime_tool_config(base)
+        self.assertEqual(set(profile.NAMES), set(CATALOG) - {"pa_probe"} - set(NATIVE_TOOLS))
+        self.assertTrue(set(profile.NAMES).isdisjoint(NATIVE_TOOLS))
+        self.assertEqual(managed["allowed_tools"], [*profile.NAMES, *NATIVE_TOOLS])
+        self.assertEqual(set(managed["allowed_tools"]), set(CATALOG) - {"pa_probe"})
+        self.assertEqual(base["allowed_tools"], list(profile.NAMES))
         with self.assertRaises(ValueError):
             profile.registry_source(b"unknown upstream version")
         if (profile.HERMES/"tools/registry.py").is_file():
             code=profile.registry_source((profile.HERMES/"tools/registry.py").read_bytes())
             self.assertIn("_TOOL_MODULES: tuple[str, ...] = ()",code)
             self.assertIn("toolset != 'pa_safe'",code)
+            managed_code=profile.registry_source((profile.HERMES/"tools/registry.py").read_bytes(), owner_tools=True)
+            for name in NATIVE_TOOLS:
+                self.assertNotIn(repr(name), code)
+                self.assertIn(repr(name), managed_code)
 
     def test_only_vault_has_key_and_only_network_has_egress(self):
         for role in ws.ROLES:

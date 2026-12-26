@@ -1,6 +1,7 @@
 """Cloud network broker. Two peer-authenticated channels, no arbitrary CONNECT.
 
-The inference channel dials a single fixed host on 443. TLS, payloads and model
+The inference channel dials the system host, or an explicitly enabled catalogue
+entry on 443. TLS, payloads and model
 credentials stay in the isolated inference credential service. The page channel accepts only catalogued
 public resources and returns bounded bytes. No user cookies, headers or bodies.
 """
@@ -26,6 +27,7 @@ from .sources import MAX_RESPONSE, catalogue, fetch_bytes, resolve_source, sourc
 
 READ_LIMIT = 768 * 1024
 HELLO = b"pa-inference-v1\n"
+MANAGED = b"pa-registered-model-v1 "
 
 
 def event(target, outcome, started):
@@ -106,7 +108,7 @@ def relay(local, upstream):
     raise TimeoutError()
 
 
-def inference_listener(path, proxy_uid, host, *, connect=dial):
+def inference_listener(path, proxy_uid, host, *, connect=dial, managed_hosts=()):
     class Listener(socketserver.ThreadingUnixStreamServer):
         daemon_threads = True
         request_queue_size = 12
@@ -129,11 +131,17 @@ def inference_listener(path, proxy_uid, host, *, connect=dial):
             try:
                 self.request.settimeout(4)
                 with self.request.makefile("rb", buffering=0) as stream:
-                    handshake = stream.readline(len(HELLO)+1)
-                if handshake != HELLO:
+                    handshake = stream.readline(300 if managed_hosts else len(HELLO)+1)
+                if handshake == HELLO:
+                    destination=host
+                elif managed_hosts and handshake.startswith(MANAGED) and handshake.endswith(b"\n"):
+                    destination=handshake[len(MANAGED):-1].decode("ascii")
+                    if destination not in managed_hosts:
+                        return
+                else:
                     return
                 verdict = "unavailable"
-                with connect(host) as upstream:
+                with connect(destination) as upstream:
                     self.request.sendall(b"1")
                     relay(self.request, upstream)
                     verdict = "closed"
@@ -145,16 +153,17 @@ def inference_listener(path, proxy_uid, host, *, connect=dial):
 
 
 class InferenceConnection(http.client.HTTPSConnection):
-    def __init__(self, path, host):
+    def __init__(self, path, host, *, registered=False):
         super().__init__(host, 443, timeout=UPSTREAM_TIMEOUT, context=ssl.create_default_context())
         self.path = path
+        self.registered = registered
 
     def connect(self):
         raw = socket.socket(socket.AF_UNIX)
         try:
             raw.settimeout(self.timeout)
             raw.connect(str(self.path))
-            raw.sendall(HELLO)
+            raw.sendall(MANAGED+self.host.encode("ascii")+b"\n" if self.registered else HELLO)
             if raw.recv(1) != b"1":
                 raise ConnectionError("network broker unavailable")
             self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
@@ -163,11 +172,11 @@ class InferenceConnection(http.client.HTTPSConnection):
             raise
 
 
-def connector(path, expected):
+def connector(path, expected, *, managed_hosts=()):
     def connect(host, port):
-        if host != expected or port != 443:
+        if port != 443 or (host != expected and host not in managed_hosts):
             raise ValueError("unregistered inference destination")
-        return InferenceConnection(path, host)
+        return InferenceConnection(path, host, registered=host!=expected)
     return connect
 
 
@@ -179,6 +188,7 @@ def main():
     p.add_argument("--socket-gid", type=int, required=True)
     p.add_argument("--catalogue", type=Path, required=True)
     p.add_argument("--model-config", type=Path, required=True)
+    p.add_argument("--managed-models", action="store_true")
     a = p.parse_args()
     identities = {os.geteuid(), a.proxy_uid, a.source_uid}
     if (len(identities) != 3 or min(*identities,a.socket_gid) <= 0
@@ -187,9 +197,13 @@ def main():
     os.umask(0o077)
     config = ProxyConfig(**json.loads(a.model_config.read_bytes()))
     sources = catalogue(a.catalogue)
+    registered=()
+    if a.managed_models:
+        from .native_models import HOSTS
+        registered=HOSTS
     with serve(a.source_socket, {a.source_uid}, lambda req: page_request(sources, req),
                limit=READ_LIMIT, parallel=2) as pages, \
-            inference_listener(a.proxy_socket, a.proxy_uid, config.host) as model:
+            inference_listener(a.proxy_socket, a.proxy_uid, config.host, managed_hosts=registered) as model:
         for sock in (a.source_socket, a.proxy_socket):
             os.chown(sock, -1, a.socket_gid)
             os.chmod(sock, 0o660)

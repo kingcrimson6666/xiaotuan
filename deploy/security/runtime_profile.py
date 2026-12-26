@@ -12,7 +12,7 @@ NAMES = ("pa_read_file", "pa_create_report", "pa_read_source", "pa_python", "pa_
          "pa_script", "pa_skill", "pa_mcp_profile", "pa_mcp_actions")
 
 
-def registry_source(raw):
+def registry_source(raw, *, owner_tools=False):
     if hashlib.sha256(raw).hexdigest() != PIN:
         raise ValueError("unreviewed Hermes tool registry")
     lines = raw.decode("utf-8").splitlines(keepends=True)
@@ -23,7 +23,11 @@ def registry_source(raw):
                    isinstance(n.target, ast.Name) and n.target.id=="_TOOL_MODULES")
     # Restrict import-time discovery as well as explicit registrations from
     # modules imported for other Hermes functionality. Keep core checks intact.
-    guard = (f"        if toolset != 'pa_safe' or name not in {NAMES!r}:\n"
+    names=NAMES
+    if owner_tools:
+        from security.tool_protocol import NATIVE_TOOLS
+        names+=NATIVE_TOOLS
+    guard = (f"        if toolset != 'pa_safe' or name not in {names!r}:\n"
              "            return None\n")
     lines.insert(register.body[0].end_lineno, guard)
     lines[modules.lineno-1:modules.end_lineno]=["_TOOL_MODULES: tuple[str, ...] = ()\n"]

@@ -50,6 +50,62 @@ npm test
 
 界面入口与当前支持范围见[原生兼容性说明](native-compatibility.md)。
 
+### 主会话回执与助手身份
+
+按[桌面测试说明](../desktop/README.md#测试)运行打包后的界面测试。单独复查时将 `XT_CASES` 设为 `main-receipt`。用例先暂缓返回服务端回执，连续发送两条文字相同的消息，再依次确认。两条消息应各自保留请求编号和对应的回答入口。临时记录被服务端记录替换时，主会话不应出现「恢复检查点」。二级会话原有的编辑与分支功能仍由 Hermes 处理。
+
+运行 `python -B -m unittest discover -s tests -p 'test_xiaotuan_identity.py' -v` 检查新建配置、出厂模板升级、重复安装和对自定义内容的保护。使用[专属运行目录](../deploy/security/README.md#云端身份)进行模型联验时，在已有的「其他」会话和新建会话中分别询问助手名称，再单独询问底层框架。核对产品名、框架和推理模型三者的区别。重新打开后，先前的消息应保持原文。
+
+### 云端模型选择与本机存储
+
+在已生成的桌面测试副本中运行 `node ../../node_modules/vitest/vitest.mjs run --project ui src/app/cloud-queued-turn.test.tsx`，检查排队问题转入聊天记录的时机。会话提交回执和 `message.start` 可能以任意顺序抵达。两者都到达时，按配置、会话和服务端的 `admission_id` 关联。检查已经出现的回答片段仍在问题之后，并且历史加载和重复通知不会再插入同一条问题。
+
+在小团仓库根目录运行 `python -B -m unittest discover -s tests -p 'test_provider_compat.py' -v`。其中的 `QueuedModelSwitch` 使用临时模型目录和模拟上游，覆盖两项新请求都成功后，旧模型才返回额度错误的情况。检查新请求实际选用的服务商、模型、接口和调用次数。
+
+渲染目录准备完成后，先用无头 Chromium 验证打包产物。在小团仓库根目录运行以下命令。第一个参数指向打包目录，第二个参数指向可解析 Playwright 的上游依赖清单。测试使用模拟接口，不会更改在线模型。
+
+```sh
+XT_CASES=cloud-model,cloud-model-dark,cloud-model-settings,quota,quota-child \
+  node tests/ui/xiaotuan-layout.cjs /path/to/dist /path/to/package.json
+```
+
+重点核对二级会话恢复、已打开的「设置 → 模型」页面、跨设备刷新、未提交草稿和应答丢失后的读取。菜单勾选要同时匹配提供方和模型，读取失败时不得沿用旧值。再用有权限的客户端核对实际提供方回执，避免只验证界面文字。不要用用户的真实额度制造欠费。
+
+原生 Vitest 套件还会读取上游仓库根目录中的下列文件。按[桌面构建说明](../desktop/README.md)保留固定版本源码。若只复制桌面子目录，缺少的样例和接口定义会导致测试无法加载。
+
+| 测试内容 | 固定版本上游文件 |
+| --- | --- |
+| 会话恢复 | `tests/fixtures/session-resume-active-turn.json` |
+| 语音文本归一化 | `tests/fixtures/identifier_speech_corpus.json` |
+| 机器人任务超时与重试次数 | `hermes_cli/config_defaults.py`、`tools/bot_relay.py` |
+| 消息字段与后端契约一致 | `tui_gateway/contracts/canonical_projections.py`，测试直接匹配源码，需保留 Git 中的 LF 换行 |
+
+定时任务的参数测试会在本地调用 `sh` 并检查传给模拟命令的参数。在 Windows 上，若 `Get-Command sh.exe` 找不到程序，可在当前 PowerShell 测试窗口把已安装的 Git for Windows 的 `bin` 目录加入 `PATH`。不需要修改系统环境变量。
+
+```powershell
+$gitBin = Join-Path (Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)) 'bin'
+if (!(Test-Path -LiteralPath (Join-Path $gitBin 'sh.exe'))) { throw '缺少 Git for Windows 的 sh.exe' }
+$env:Path += ';' + $gitBin
+sh.exe --version
+```
+
+在运行原生 Vitest 套件的**独立测试副本**中，先应用两份测试补丁。它们只改动 4 个上游测试文件，不改变客户端代码或打包内容。应用失败时检查上游版本。
+
+- [存储故障模拟](../tests/ui/hermes-jsdom-storage.patch)适配部分 jsdom 版本将 `localStorage.setItem` 的覆盖当作普通存储项的行为。在原型方法和内存实现之间选择正确的拦截位置，保留原断言，并验证写入是否真的抛出异常。
+- [定时任务时间方向](../tests/ui/hermes-cron-locale.patch)用系统语言对应的时间格式检查过去和未来各 7 小时的完整文案，并排除相反方向的标签。中文系统显示「7 小时前」时，原测试要求英文后缀 `ago` 会误报。
+
+在新建的渲染测试副本下执行。请把示例路径换成小团源码目录。将 Git 的目录查找范围限制在此副本，避免父仓库忽略测试目录里的补丁。最后用反向检查确认补丁已经应用。
+
+```sh
+set -e
+patches=/path/to/xiaotuan/tests/ui
+export GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)"
+git apply --check "$patches/hermes-jsdom-storage.patch" "$patches/hermes-cron-locale.patch"
+git apply "$patches/hermes-jsdom-storage.patch" "$patches/hermes-cron-locale.patch"
+git apply --check --reverse "$patches/hermes-jsdom-storage.patch" "$patches/hermes-cron-locale.patch"
+node ../../node_modules/vitest/vitest.mjs run --project ui --maxWorkers=2
+```
+
 ## 迁移与记忆评测
 
 [迁移回归](../tests/test_security_restore.py)在临时目录生成两个测试账号、一个继承隐私限制前的索引片段、提醒和待审批草稿。它调用实际的备份与迁移程序，再检查两次重启后的状态。合成的历史状态只能验证所覆盖的场景。完整旧版本迁移仍需单独保留受控的历史快照。

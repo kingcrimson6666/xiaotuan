@@ -82,9 +82,11 @@ data class Dispatch(
     val error:String, val version:Long, val choices:List<String>, val source:JSONObject
 ) {
     val terminal get() = status in setOf("completed","failed","cancelled","superseded","replaced","discarded")
+    val interrupted get() = status == "failed" && source.errorKey() == "turn_interrupted"
+    val reviewBeforeRetry get() = status=="unknown" || interrupted
     val stateLabel get() = when(status) {
         "completed" -> "已完成"
-        "failed" -> "处理失败"
+        "failed" -> if (interrupted) "已中断" else "处理失败"
         "unknown" -> "待核对"
         "confirm_redirect" -> "待确认改派"
         "queued","pending" -> "排队中"
@@ -95,7 +97,7 @@ data class Dispatch(
     companion object {
         fun from(o:JSONObject) = Dispatch(o.str("id"),o.str("target_id").ifBlank { o.str("pending_target_id") },
             o.str("status"), o.str("result_preview").ifBlank { o.str("result") }.shortLine(82),
-            o.str("result_id"),o.str("error").shortLine(230),o.optLong("version",0),o.strings("candidates"),o)
+            o.str("result_id"),o.dispatchError(),o.optLong("version",0),o.strings("candidates"),o)
     }
 }
 
@@ -113,7 +115,11 @@ data class ChatRow(
 /** A routed result in a child timeline lives inside dispatch.result. Native turns
  * can also have a top-level assistant record. Both use the result record as anchor. */
 fun List<ChatRow>.visibleRows(main:Boolean):List<ChatRow>{
-    if(main)return filter{it.role=="user"||it.role=="dispatch"||it.role=="system"||it.role=="assistant"&&it.dispatch==null}
+    if(main){
+        val linked=mapNotNull { if(it.role=="dispatch")it.dispatch?.resultId?.takeIf(String::isNotBlank) else null }.toSet()
+        return filter{it.role=="user"||it.role=="dispatch"||it.role=="system"||
+            it.role=="assistant"&&it.dispatch==null&&it.id !in linked}
+    }
     val native=filter { it.role=="assistant" }.map{it.id}.toSet()
     return mapNotNull { r->
         val d=r.dispatch
@@ -153,16 +159,51 @@ data class Pending(
     }
 }
 
+// Match the public failure codes emitted by the product service. Never classify
+// an ordinary answer by its contents or render a provider's raw diagnostic.
+private val modelNotices=mapOf(
+    "insufficient_quota" to "模型额度不足，请补充额度或更换模型后手动重试。",
+    "rate_limit_exceeded" to "模型请求过于频繁，请稍后重试。",
+    "model_unavailable" to "模型服务暂时不可用，本次请求未完成，请稍后重试。",
+    "turn_failed" to "本次请求执行失败，重试前请先核对已执行的操作。",
+    "turn_interrupted" to "任务已中断，未自动重发。重试前请先核对已执行的操作。"
+)
+private fun modelCode(code:String,raw:String=""):String? {
+    val key=code.trim().lowercase()
+    if(key in modelNotices)return key
+    if(key in setOf("result_unknown","rate_limited","busy"))return null
+    val v=key+" "+raw.lowercase()
+    return if(listOf("insufficient_quota","insufficient balance","insufficient_balance","quota_exhausted",
+        "insufficient_credits","billing_hard_limit_reached","credits_exhausted","余额不足","额度不足",
+        "额度已","余额已","配额不足").any { it in v }) "insufficient_quota" else null
+}
+private fun JSONObject.errorKey():String {
+    val nested=optJSONObject("error")
+    return str("error_code").ifBlank { nested?.str("code") ?: str("error") }.ifBlank { str("code") }
+}
+private fun JSONObject.errorText():String = optJSONObject("error")?.str("message").orEmpty()
+    .ifBlank { str("message") }.ifBlank { str("detail") }
+private fun JSONObject.dispatchError():String {
+    if(str("status") in setOf("completed","queued","running","pending"))return ""
+    if(str("status")!="failed")return if(optJSONObject("error")==null)str("error").shortLine(140) else ""
+    val code=errorKey()
+    val raw=errorText().ifBlank { if(optJSONObject("error")==null)str("error") else "" }
+    return modelNotices[modelCode(code,raw)] ?: if(has("error_code")||optJSONObject("error")!=null)
+        "本次请求未完成，请核对执行结果后重试。" else friendly(400,code,raw)
+}
+internal fun httpProblem(status:Int,data:JSONObject?):ApiProblem {
+    val code=data?.errorKey().orEmpty()
+    val raw=data?.errorText().orEmpty()
+    val key=modelCode(code,raw) ?: code
+    return ApiProblem(status,key,friendly(status,key,raw))
+}
 class ApiProblem(val status:Int,val code:String,val friendly:String):IOException(friendly) {
     val revoked get() = code in setOf("authorization_changed","revoked","device_revoked")
-    val transient get() = status>=500 || status in setOf(408,425,429) || code in
-        setOf("agent_offline","result_unknown","busy","route_unavailable","identity_unavailable","rate_limited")
+    val transient get() = modelCode(code)==null && (status>=500 || status in setOf(408,425,429) || code in
+        setOf("agent_offline","result_unknown","busy","route_unavailable","identity_unavailable","rate_limited"))
 }
 fun friendly(status:Int, code:String, raw:String=""):String {
-    val v=code+" "+raw
-    if (listOf("insufficient_quota","insufficient balance","insufficient_balance","quota_exhausted",
-            "credits_exhausted","余额不足","额度不足","额度已","余额已","配额不足").any { v.contains(it,true) })
-        return "模型额度不足，请补充额度或更换模型后手动重试。"
+    modelNotices[modelCode(code,raw)]?.let { return it }
     return when(code){
         "agent_offline"->"云电脑暂时离线，恢复后继续同步。"
         "authorization_changed","revoked","device_revoked"->"设备授权已撤销，请重新登记。"

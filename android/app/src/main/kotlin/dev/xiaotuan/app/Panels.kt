@@ -252,6 +252,7 @@ private val securityStates=mapOf("pending" to "待确认","approved" to "已批�
         delivery?.let{(asset,channel)->Confirm("发起站内演练","将为「"+asset.name+"」生成审批请求，确认后仍需单独审批。","发起",{delivery=null}){d.propose(asset,channel)}}
     }else{
         Section("常用技能")
+        MenuRow("查询云端技能","先填入主会话，确认发送后再查询",Icons.Outlined.Widgets,Sky,Blue){d.prepareSkillQuery()}
         MenuRow("会议跟进","从纪要整理承诺和截止日期",Icons.Outlined.Checklist,Mint,Green){d.template("请整理这份会议纪要，按负责人列出承诺、截止时间和待确认的问题。")}
         if(caps?.optBoolean("compute")==true){
             MenuRow("表格核对","检查 CSV 的重复和缺失内容",Icons.Outlined.TableChart,Sky,Blue){d.template("请检查这份 CSV 的重复、缺失与格式异常，生成核对报告。")}

@@ -3,7 +3,6 @@ package dev.xiaotuan.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -36,6 +35,7 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import dev.xiaotuan.core.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.time.*
 import java.time.format.DateTimeFormatter
@@ -75,7 +75,12 @@ import java.time.format.DateTimeFormatter
                     Box{
                         ActionIcon(Icons.Outlined.Add,"添加材料"){attach=true}
                         DropdownMenu(attach,{attach=false},containerColor=Color.White){
-                            DropdownMenuItem({Text("从手机选择文件")},{attach=false;kb?.hide();host.chooseFile()})
+                            DropdownMenuItem({
+                                Column {
+                                    Text("从手机选择文件")
+                                    Text("TXT、Markdown、CSV · 最大 1 MiB",fontSize=12.sp,color=Sub)
+                                }
+                            },{attach=false;kb?.hide();host.chooseFile()})
                             if(d.workspace?.capabilities?.optBoolean("library")==true)
                                 DropdownMenuItem({Text("选择云端产物")},{attach=false;d.go("library")})
                         }
@@ -147,15 +152,16 @@ private fun topicIcon(name:String):ImageVector=when{
     val topic=d.workspace?.find(task.target)
     val name=topic?.title?:when(task.status){"clarify"->"需要确认";"failed"->"任务未完成";else->"正在分派"}
     val text=when{
-        task.error.isNotBlank()->friendly(400,"",task.error)
+        task.error.isNotBlank()->task.error
         task.status=="clarify"->task.source.str("text","请选择处理这个问题的会话。")
-        task.preview.isNotBlank()->task.preview.cleanPreview(name)
+        task.status=="completed"&&task.preview.isNotBlank()->task.preview.cleanPreview(name)
         else->task.stateLabel
     }
     val color=(name.hashCode() and Int.MAX_VALUE)%3
     val canChoice=task.status in setOf("clarify","confirm_redirect")
+    val canOpen=topic!=null&&task.target!=d.selected
     Column{
-        Row(Modifier.fillMaxWidth().clickable(enabled=topic!=null||canChoice){
+        Row(Modifier.fillMaxWidth().testTag("route-"+task.id).clickable(enabled=canOpen||canChoice){
             if(canChoice)choose(r) else topic?.let{d.openChat(it.id,task.resultId)}
         }.padding(vertical=11.dp),horizontalArrangement=Arrangement.spacedBy(11.dp)){
             Symbol(topicIcon(name),listOf(Mint,Sand,Sky)[color],listOf(Green,Amber,Blue)[color])
@@ -167,11 +173,11 @@ private fun topicIcon(name:String):ImageVector=when{
                 Text(text,Modifier.padding(top=4.dp),fontSize=14.sp,lineHeight=22.sp,color=if(task.error.isBlank())Sub else ErrorRed,
                     maxLines=if(task.error.isBlank())2 else 4,overflow=TextOverflow.Ellipsis)
             }
-            if(topic!=null||canChoice)Icon(Icons.Outlined.ChevronRight,"查看会话",Modifier.padding(top=4.dp).size(19.dp),tint=Sub)
+            if(canOpen||canChoice)Icon(Icons.Outlined.ChevronRight,"查看会话",Modifier.padding(top=4.dp).size(19.dp),tint=Sub)
         }
         if(task.status in setOf("failed","unknown","clarify","confirm_redirect")){
             TextButton({choose(r)},enabled=d.online&&!d.operating){
-                Text(when(task.status){"clarify"->"选择会话";"confirm_redirect"->"确认改派";"unknown"->"核对后重试";else->"重试"},color=Green)
+                Text(when{task.status=="clarify"->"选择会话";task.status=="confirm_redirect"->"确认改派";task.reviewBeforeRetry->"核对后重试";else->"重试"},color=Green)
             }
         }
         HorizontalDivider(color=Line)
@@ -186,21 +192,38 @@ private fun topicIcon(name:String):ImageVector=when{
     val scroll=rememberSaveable(d.selected,saver=LazyListState.Saver){LazyListState()}
     val raw=d.currentRows
     val list=remember(raw,d.isMain) { raw.visibleRows(d.isMain) }
+    val taskCounts=remember(list){list.filter{it.role=="dispatch"}.groupingBy{it.request}.eachCount()}
     val sent=remember(list){list.filter{it.role=="user"}.map{it.request}.toSet()}
     val queue=d.outbox.filter {it.entry==d.selected&&it.id !in sent}
     val last=list.lastOrNull()
     val count=list.size+queue.size
-    var follow by rememberSaveable{mutableStateOf(true)}
-    var keepAnchor by remember{mutableStateOf(false)}
+    val selected=d.selected
+    var follow by rememberSaveable(selected){mutableStateOf(true)}
+    var keepAnchor by remember(selected){mutableStateOf(false)}
     val anchor=d.anchor
+    // A cached tail may precede the requested result. Re-evaluate its position
+    // when history is filled in, even if the last message hasn't changed.
+    val at=remember(list,anchor){if(anchor.isEmpty())-1 else list.indexOfFirst{it.id==anchor}}
+    var missing by remember(selected,anchor){mutableStateOf(false)}
+    LaunchedEffect(selected,anchor,at){
+        if(anchor.isNotEmpty()&&at<0){
+            delay(2500)
+            missing=true
+        }
+    }
     val tail=queue.lastOrNull()?.id
-    LaunchedEffect(anchor,last?.id,tail){
+    LaunchedEffect(scroll,anchor,at,last?.id,tail,count){
         if(count==0)return@LaunchedEffect
         when{
             anchor.isNotEmpty()->{
-                val at=list.indexOfFirst{it.id==anchor}
                 if(at>=0){
-                    scroll.scrollToItem(at)
+                    // A live update can resume this effect during LazyColumn
+                    // subcomposition. Request the next layout instead of forcing
+                    // a second synchronous measure from inside the first.
+                    scroll.requestScrollToItem(at)
+                    snapshotFlow { scroll.layoutInfo.visibleItemsInfo.any { it.key == anchor } }
+                        .first { it }
+                    if(d.selected!=selected||d.anchor!=anchor)return@LaunchedEffect
                     follow=at==count-1
                     keepAnchor=true
                     d.anchor=""
@@ -209,21 +232,44 @@ private fun topicIcon(name:String):ImageVector=when{
             keepAnchor->keepAnchor=false
             tail!=null||follow->{
                 if(tail!=null)follow=true
-                if(scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index!=count-1)
-                    scroll.scrollToItem(count-1)
-                if((tail!=null||last?.role=="user")&&scroll.canScrollForward)scroll.scrollBy(10000f)
+                val key=if(tail!=null)"out-"+tail else last?.id
+                val target=count-1
+                if(scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.key!=key)
+                    scroll.requestScrollToItem(target)
+                if(tail!=null||last?.role=="user"){
+                    // An optimistic row may be replaced by its server row at
+                    // the same index. Wait for the right key, not just its index.
+                    val layout=snapshotFlow { scroll.layoutInfo }
+                        .first { it.visibleItemsInfo.lastOrNull()?.key==key }
+                    val item=layout.visibleItemsInfo.last()
+                    if(d.selected==selected && item.offset+item.size>layout.viewportEndOffset){
+                        scroll.requestScrollToItem(target,(item.size-layout.viewportEndOffset).coerceAtLeast(0))
+                    }
+                }
             }
         }
     }
-    LaunchedEffect(scroll,d.current?.lastSeq,last?.id,count){
-        snapshotFlow{scroll.layoutInfo.visibleItemsInfo.map{it.index}}.collect { indices->
-            if(indices.isNotEmpty()){
-                if(scroll.layoutInfo.totalItemsCount==count)follow=indices.last()>=count-1
-                for(index in indices)list.getOrNull(index)?.let { d.seenVisible(it) }
+    LaunchedEffect(scroll,d.current?.lastSeq,list,count,anchor){
+        snapshotFlow {
+            val layout=scroll.layoutInfo
+            layout.totalItemsCount to layout.visibleItemsInfo.map{it.index to it.key}
+        }.collect { (size,visible) ->
+            if(visible.isNotEmpty()&&d.selected==selected&&d.anchor.isEmpty()){
+                if(size==count)follow=visible.last().first>=count-1
+                for((index,key) in visible){
+                    list.getOrNull(index)?.takeIf{it.id==key}?.let{d.seenVisible(it)}
+                }
             }
         }
     }
     Column(Modifier.fillMaxSize()){
+        if(missing&&at<0){
+            Row(Modifier.fillMaxWidth().background(Soft).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("还没找到这条答复",Modifier.weight(1f),fontSize=13.sp,color=Sub)
+                TextButton({d.refreshSoon()},enabled=!d.busy){Text("重新同步",color=Green)}
+                TextButton({follow=true;d.anchor=""}){Text("看最新",color=Green)}
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()){
             if(count==0){
                 Column(Modifier.align(Alignment.Center).padding(horizontal=32.dp),horizontalAlignment=Alignment.CenterHorizontally){
@@ -253,7 +299,7 @@ private fun topicIcon(name:String):ImageVector=when{
                                 }
                                 "dispatch"->{
                                     if(prev?.role!="dispatch"||prev.request!=r.request){
-                                        val n=list.count{it.role=="dispatch"&&it.request==r.request}
+                                        val n=taskCounts[r.request]?:1
                                         AssistantMark(if(n>1)"已分到 $n 个会话" else "")
                                     }
                                     ResultPreview(d,r){route=it}
@@ -295,7 +341,7 @@ private fun topicIcon(name:String):ImageVector=when{
     val task=route?.dispatch
     if(task!=null&&task.status in setOf("unknown","failed")){
         val row=route!!
-        Confirm("确认重试",if(task.status=="unknown")"上次执行状态未确定，请核对是否已完成，重复执行可能产生额外影响。" else "将按原任务重新尝试一次。","重试",{route=null}){d.dispatch(row,"retry")}
+        Confirm("确认重试",if(task.reviewBeforeRetry)"上次执行可能已完成部分操作，请先核对。重试可能重复执行。" else "将按原任务重新尝试一次。","重试",{route=null}){d.dispatch(row,"retry")}
     }else if(task?.status=="confirm_redirect"){
         val row=route!!
         val id=task.source.str("pending_target_id")

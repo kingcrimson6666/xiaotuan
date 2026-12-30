@@ -33,6 +33,121 @@ private suspend inline fun <reified T:Throwable> expect(block:()->Any?):T{
     error("expected an exception")
 }
 class ContractTest {
+    @Test fun publicModelErrorsAreSafeAndDistinct(){
+        val cases=mapOf("insufficient_quota" to "模型额度不足","rate_limit_exceeded" to "模型请求过于频繁",
+            "turn_failed" to "核对已执行","model_unavailable" to "模型服务暂时不可用","turn_interrupted" to "任务已中断")
+        for((code,label)in cases){
+            val task=Dispatch.from(obj("status" to "failed","error_code" to code,"error" to "private debug data"))
+            assertTrue(task.error.contains(label))
+            assertFalse(task.error.contains("private"))
+            val problem=httpProblem(429,obj("error" to obj("code" to code,"message" to "private debug data")))
+            assertTrue(problem.friendly.contains(label))
+            assertFalse(problem.transient)
+        }
+        assertTrue(httpProblem(503,obj("error" to "result_unknown")).transient)
+        assertTrue(httpProblem(429,obj("error" to "rate_limited")).transient)
+        assertTrue(httpProblem(429,null).transient)
+        assertFalse(httpProblem(503,obj("error" to "insufficient_quota")).transient)
+        assertTrue(Dispatch.from(obj("status" to "completed","result" to "如何解决额度不足？")).error.isEmpty())
+    }
+    @Test fun interruptedIsNotQuotaAndOldErrorsDoNotFollowNewTurns(){
+        val interrupted=Dispatch.from(obj("status" to "failed","error_code" to "turn_interrupted","error" to "旧错误 额度不足"))
+        assertTrue(interrupted.reviewBeforeRetry && interrupted.interrupted && interrupted.terminal)
+        assertEquals("已中断",interrupted.stateLabel)
+        assertFalse(interrupted.error.contains("额度"))
+        assertTrue(Dispatch.from(obj("status" to "unknown")).reviewBeforeRetry)
+        for(stage in listOf("queued","running","completed")){
+            val next=Dispatch.from(obj("status" to stage,"error_code" to "insufficient_quota","error" to "旧的额度不足"))
+            assertTrue(next.error.isEmpty())
+            assertFalse(next.reviewBeforeRetry)
+        }
+    }
+    @Test fun rejectedModelRequestDoesNotBlockOrAutomaticallyReplay()=runBlocking{
+        val box=Outbox(Memory())
+        val posts=mutableListOf<String>()
+        val remote=Fake{_,body,_->
+            val key=body!!.getString("client_request_id")
+            posts.add(key)
+            if(key==task(1).id)throw httpProblem(429,obj("error_code" to "insufficient_quota"))
+            obj("id" to key)
+        }
+        box.enqueue(task(1));box.enqueue(task(2))
+        assertEquals(1,box.flush(remote))
+        repeat(3){assertEquals(0,box.flush(remote))}
+        assertEquals(listOf(task(1).id,task(2).id),posts)
+        assertEquals(listOf("failed","accepted"),box.list().map{it.stage})
+        assertTrue(box.list().first().error.contains("额度不足"))
+    }
+    @Test fun appendDuringBlockedPostPreservesOrderEvenAcrossReopen()=runBlocking{
+        val vault=Memory()
+        val box=Outbox(vault)
+        val started=CompletableDeferred<Unit>()
+        val unblock=CompletableDeferred<Unit>()
+        val posts=mutableListOf<String>()
+        val remote=Fake{_,b,_->
+            val key=b!!.getString("client_request_id")
+            posts.add(key)
+            started.complete(Unit)
+            unblock.await()
+            obj("id" to key)
+        }
+        box.enqueue(task(1))
+        val sending=async{box.flush(remote)}
+        withTimeout(3000){
+            started.await()
+            box.enqueue(task(2).copy(created=task(1).created))
+            box.enqueue(task(3).copy(created=10L))
+        }
+        unblock.complete(Unit)
+        assertEquals(1,sending.await())
+        val reopened=Outbox(vault)
+        reopened.enqueue(task(4).copy(created=5L))
+        assertEquals(3,reopened.flush(remote))
+        assertEquals((1..4).map{task(it).id},posts)
+    }
+    @Test fun onePreviewAndSingleFullNativeResult(){
+        val answer="已核对。".repeat(90)
+        val d=obj("id" to "dispatch","role" to "dispatch","dispatch" to obj(
+            "id" to "d","status" to "completed","result_id" to "a","result_preview" to "预览",
+            "result" to answer,"target_id" to "child"))
+        val native=obj("id" to "a","role" to "assistant","text" to answer,"result_seq" to 17)
+        val raw=listOf(ChatRow.from(d),ChatRow.from(native))
+        assertEquals("预览",raw.visibleRows(true).single().dispatch!!.preview)
+        val full=raw.visibleRows(false).single()
+        assertEquals("a",full.id)
+        assertEquals(17L,full.resultSeq)
+        assertEquals(answer,full.text)
+        assertEquals(answer,raw.take(1).visibleRows(false).single().text)
+    }
+    @Test fun attachmentGuardRunsBeforeFileRead(){
+        listOf("记录.MD","日程.csv","说明.txt").forEach(::requireAttachmentName)
+        listOf("txt","../日程.csv","photo.jpg",".md","测试.txt.exe").forEach{
+            assertTrue(runCatching{requireAttachmentName(it)}.isFailure)
+        }
+    }
+    @Test fun earlierResultIsAvailableAfterPagedSyncWithUnchangedTail()=runBlocking{
+        val ledger=Ledger(Memory())
+        val remote=Fake{path,_,_->
+            when{
+                path=="/workspace/open" -> directory(topic("child",1200))
+                path.startsWith("/conversations/main/")->obj("items" to JSONArray())
+                else->{
+                    val after=path.substringAfter("after=").substringBefore("&").toInt()
+                    val items=JSONArray()
+                    for(i in after+1..after+100)items.put(obj("id" to "r$i","role" to "assistant",
+                        "text" to "答复 $i","result_seq" to i,"conversation_id" to "child"))
+                    obj("items" to items,"cursor" to after+100,"has_more" to (after+100<1200))
+                }
+            }
+        }
+        ledger.reconcile(remote,"child")
+        val cached=ledger.history("child")
+        assertEquals(320,cached.size)
+        assertFalse(cached.any{it.id=="r187"})
+        val full=ledger.reconcile(remote,"child").lines.getValue("child")
+        assertEquals(cached.last().id,full.last().id)
+        assertEquals("答复 187",full.single{it.id=="r187"}.text)
+    }
     @Test fun recoverSixtyDisconnects()=runBlocking {
         // Fresh process per retry. A lost receipt must be looked up by original key.
         for(mode in 0..2)repeat(20){ i->

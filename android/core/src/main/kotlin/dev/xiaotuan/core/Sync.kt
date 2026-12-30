@@ -18,11 +18,18 @@ suspend fun Vault.set(key:String,value:String?)=apply(mapOf(key to value))
 
 class Outbox(private val store:Vault) {
     private val gate=Mutex()
+    private val append=Mutex()
+    private var lastCreated:Long?=null
     private fun key(id:String)="send/"+id.wireId()
     suspend fun list()=store.list("send/").values.map { Pending.from(JSONObject(it)) }.sortedBy { it.created }
-    suspend fun enqueue(p:Pending){
+    // Keep FIFO even across a clock correction, a restart, or a same-ms burst.
+    // A slow POST holds gate, so appending must never wait for that lock.
+    suspend fun enqueue(p:Pending)=append.withLock {
         check(store.get(key(p.id))==null)
-        store.apply(mapOf(key(p.id) to p.json().toString(),"draft/"+p.entry to null))
+        val previous=lastCreated ?: list().lastOrNull()?.created ?: Long.MIN_VALUE
+        val created=maxOf(previous+1,p.created)
+        store.apply(mapOf(key(p.id) to p.copy(created=created).json().toString(),"draft/"+p.entry to null))
+        lastCreated=created
     }
     suspend fun cancel(id:String):Boolean=gate.withLock {
         val p=store.get(key(id))?.let { Pending.from(JSONObject(it)) } ?:return@withLock false

@@ -58,6 +58,76 @@ class PilotJourney {
         assertEquals("其他",desk.workspace?.find(casual.target)?.title)
         assertTrue(tasks.all{it.status=="completed"})
     }
+    @Test fun previewOpensSingleFullReply(){
+        Assume.assumeTrue(BuildConfig.APPLICATION_ID.endsWith(".lab"))
+        val id=typeAndSend("准备明天的评审提纲，另列周末骑行清单")
+        ui.waitUntil(45000){desk.currentRows.count{it.request==id&&it.dispatch?.status=="completed"}==2}
+        val tasks=desk.currentRows.filter{it.request==id}.mapNotNull{it.dispatch}
+        val ride=tasks.single{it.preview.contains("骑行")||desk.workspace?.find(it.target)?.title=="周末骑行清单"}
+        val ending="骑行途中记得补水"
+        ui.onAllNodesWithText(ending,substring=true).assertCountEquals(0)
+        ui.onNodeWithTag("history").performScrollToNode(hasTestTag("route-"+ride.id))
+        ui.onNodeWithTag("route-"+ride.id).performClick()
+        ui.waitUntil(15000){desk.selected==ride.target&&desk.anchor.isEmpty()&&
+            desk.currentRows.visibleRows(false).count{it.id==ride.resultId&&it.text.contains(ending)}==1}
+        ui.onAllNodesWithText(ending,substring=true).assertCountEquals(1)
+        assertFalse(desk.current!!.unread)
+        ui.runOnIdle{desk.back()}
+        ui.waitUntil(5000){desk.isMain}
+    }
+    @Test fun anchorResolvedWhenOnlyOlderHistoryArrives(){
+        Assume.assumeTrue(BuildConfig.APPLICATION_ID.endsWith(".lab"))
+        val net=(ui.activity.application as Xiaotuan).session!!.net
+        val id=runBlocking{net.call("/conversations",obj("title" to "早期答复核对 "+guid().take(5))).getString("id")}
+        val rows=runBlocking{
+            repeat(16){net.call("/requests",Pending.create(id,"第 "+it+" 条记录").body())}
+            withTimeout(25000){
+                var history=net.timeline(id)
+                while(history.count{it.dispatch?.status=="completed"}<16){
+                    delay(180)
+                    history=net.timeline(id)
+                }
+                history
+            }
+        }
+        val record=rows.first{it.dispatch?.status=="completed"}.dispatch!!.resultId
+        val expected=rows.visibleRows(false).single{it.id==record}
+        // Only the cached result is stale. Every subsequent refresh reads the
+        // actual child timeline; unrelated socket events cannot erase the fixture.
+        val cached=rows.map{r->
+            if(r.dispatch?.resultId!=record)r else r.copy(dispatch=r.dispatch!!.copy(
+                resultId="",status="running",preview=""))
+        }
+        assertEquals(rows.last().id,cached.last().id)
+        assertFalse(cached.visibleRows(false).any{it.id==record})
+        ui.runOnIdle{desk.refreshSoon()}
+        ui.waitUntil(15000){desk.workspace?.find(id)?.unread==true}
+        ui.runOnIdle{
+            desk.messages[id]=cached
+            desk.openChat(id,record)
+            assertEquals(record,desk.anchor)
+            assertTrue(desk.current!!.unread)
+        }
+        ui.waitUntil(15000){desk.selected==id&&desk.anchor.isEmpty()&&
+            desk.currentRows.visibleRows(false).any{it.id==record}}
+        ui.onNodeWithText(expected.text).assertIsDisplayed()
+        assertTrue("Reading an earlier answer cannot acknowledge a later result",desk.current!!.unread)
+        ui.runOnIdle{desk.back()}
+    }
+    @Test fun skillQueryOnlyPreparesDraft(){
+        Assume.assumeTrue(BuildConfig.APPLICATION_ID.endsWith(".lab"))
+        val previous=desk.outbox.map{it.id}
+        val saved=desk.draft
+        try{
+            ui.runOnIdle{desk.edit("保留这一条草稿");desk.prepareSkillQuery()}
+            assertEquals("保留这一条草稿",desk.draft)
+            ui.runOnIdle{desk.edit("");desk.go("tools")}
+            ui.onNodeWithText("查询云端技能").performClick()
+            ui.waitUntil(5000){desk.page=="chat"&&desk.isMain&&desk.draft.contains("pa_skills")}
+            assertEquals(previous,desk.outbox.map{it.id})
+            ui.onNodeWithTag("send").assertIsEnabled()
+        }finally{ui.runOnIdle{desk.openChat(desk.main);desk.edit(saved)}}
+    }
     @Test fun echoAndRead(){
         Assume.assumeTrue(BuildConfig.APPLICATION_ID.endsWith(".lab"))
         val net=(ui.activity.application as Xiaotuan).session!!.net

@@ -34,8 +34,13 @@ suspend fun Remote.library():List<Asset>{
     }
     return files.values.toList()
 }
+fun requireAttachmentName(name:String){
+    require(validName(name)&&name.substringBeforeLast('.',"").isNotBlank()&&
+        name.substringAfterLast('.').lowercase() in setOf("csv","txt","md")){"请选择 TXT、Markdown 或 CSV 文件，文字草稿已保留。"}
+}
 suspend fun Remote.upload(name:String,data:ByteArray):Asset{
-    require(data.size in 1..FILE_LIMIT&&validName(name)&&name.substringAfterLast('.').lowercase() in setOf("csv","txt","md")){"请选择 1 MiB 以内的 TXT、Markdown 或 CSV 文件。"}
+    requireAttachmentName(name)
+    require(data.size in 1..FILE_LIMIT){"请选择 1 MiB 以内的非空文件。"}
     require(runCatching {Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data))}.isSuccess){"请使用 UTF-8 编码的文件。"}
     val hash=data.digest()
     val transfer=guid()

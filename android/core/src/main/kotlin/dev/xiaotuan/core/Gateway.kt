@@ -45,11 +45,7 @@ class Gateway(
                 src.readUtf8()
             }
             val data=if(text.isBlank())JSONObject() else runCatching{JSONObject(text)}.getOrNull()
-            if(!response.isSuccessful) {
-                val code=data?.str("error")?:""
-                throw ApiProblem(response.code,code,friendly(response.code,code,
-                    data?.str("message")?.ifBlank { data.str("detail") }.orEmpty()))
-            }
+            if(!response.isSuccessful)throw httpProblem(response.code,data)
             return data ?: throw IOException("invalid server response")
         }
     }

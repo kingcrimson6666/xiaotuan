@@ -197,7 +197,12 @@ internal class Desk(application:Application):AndroidViewModel(application) {
             if(epoch!=e)return
             if(reset)messages.clear()
             workspace=view.workspace.withSeen(opening)
-            if(selected.isBlank()||(workspace?.find(selected)==null&&selected!=main))selected=main
+            // A refresh started before opening a new conversation must not
+            // navigate away based on an earlier directory snapshot.
+            if(selected.isBlank()||(selected==cid&&workspace?.find(cid)==null&&cid!=main)){
+                selected=main
+                anchor=""
+            }
             messages.putAll(view.lines)
             reloadOutbox()
             online=true;status="已连接"
@@ -205,13 +210,14 @@ internal class Desk(application:Application):AndroidViewModel(application) {
                 if(id=="approvals")go("approvals")
                 else if(id!=null&&workspace?.find(id)!=null)openChat(id)
             }
-            if(page=="chat"&&selected==cid&&cid!=main){
+            if(cid!=main){
                 val atEntry=opening[cid]
                 if(atEntry!=null) {
-                    val seen=view.lines[cid].orEmpty().visibleRows(false).any { it.resultSeq==atEntry || it.id==current?.latestRecord && current?.lastSeq==atEntry }
+                    val topic=view.workspace.find(cid)
+                    val seen=view.lines[cid].orEmpty().visibleRows(false).any { it.resultSeq==atEntry || it.id==topic?.latestRecord && topic.lastSeq==atEntry }
                     if(seen){withContext(Dispatchers.IO){s.ledger.mark(cid,atEntry)};refreshSoon()}
                     opening.remove(cid)
-                    if(!seen)workspace=view.workspace
+                    if(!seen)workspace=view.workspace.withSeen(opening)
                 }
             }
             if(page!="chat"||System.currentTimeMillis()-lastPanelSync>60_000)loadPanel()
@@ -252,7 +258,7 @@ internal class Desk(application:Application):AndroidViewModel(application) {
         if(id!=selected){saveDraft(selected,true);file=null;source=null}
         page="chat";anchor=record;detailId="";selected=id;approval=null;target=""
         val t=workspace?.find(id)
-        if(id!=main && t!=null && t.unread){
+        if(id!=main && t!=null && t.unread && (record.isBlank()||record==t.latestRecord)){
             opening[id]=t.lastSeq
             workspace=workspace?.withSeen(opening)
         }
@@ -498,6 +504,15 @@ internal class Desk(application:Application):AndroidViewModel(application) {
         file=null;source=src
         if(draft.isBlank())edit("请核对我选定的公开资料，概括主要信息并注明来源。")
     }
+    fun prepareSkillQuery(){
+        if(main.isBlank()){show("请先同步主会话");return}
+        if(!drafts[main].isNullOrEmpty()||file!=null||source!=null||uploadBusy||target.isNotEmpty()){
+            show("有未发送的内容或指定会话，请先处理后再查询")
+            return
+        }
+        openChat(main)
+        edit("请用只读工具 pa_skills（name 为 *）查询当前可用的云端技能，按用途分组举例。若无法查询，请直接说明原因。")
+    }
     fun template(text:String){
         if(page!="chat")openChat(main)
         edit(if(draft.isBlank())text else draft+"\n"+text)
@@ -530,6 +545,7 @@ internal class Desk(application:Application):AndroidViewModel(application) {
                 val name=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->
                     if(c.moveToFirst()) c.getString(0) else ""
                 }.orEmpty()
+                requireAttachmentName(name)
                 api.upload(name,readBytes(uri,FILE_LIMIT))
             }
             if(cid==selected){file=result;source=null;show("文件已校验，可发送")}

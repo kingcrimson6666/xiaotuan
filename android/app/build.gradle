@@ -68,8 +68,8 @@ android {
         buildConfigField "String", "XT_VPN_PREFIX", "\"$vpnPrefix\""
         minSdk 29
         targetSdk 35
-        versionCode 4
-        versionName "0.2.0"
+        versionCode 6
+        versionName "0.2.2"
         buildConfigField "String", "OWNER_HOST", '"'+(pins.ip ?: "")+'"'
         buildConfigField "String", "OWNER_TLS", '"'+(pins.cert ?: "")+'"'
         buildConfigField "String", "OWNER_SIGNER", '"'+(pins.signer ?: "")+'"'

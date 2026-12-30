@@ -1,5 +1,6 @@
 """Routing and evidence-bound recaps for the personal agent gateway."""
 import json
+import logging
 import math
 import os
 import re
@@ -10,6 +11,11 @@ from collections import Counter
 from security.model_failure import ModelRejection, check_relay
 from datetime import date, datetime, time, timedelta, timezone as dt_timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+# The asynchronous router waits for policy checks, TLS and a complete JSON
+# reply. Keep one bounded attempt, independently of the composer and workers.
+ROUTER_REPLY_TIMEOUT = 15
 
 
 _RECAP = re.compile(
@@ -324,7 +330,7 @@ def _configured_model(text, candidates):
     if socket_path:
         from security.model_bridge import ModelUnixConnection, ROUTE
         connection = ModelUnixConnection(socket_path)
-        connection.timeout = 5
+        connection.timeout = ROUTER_REPLY_TIMEOUT
         try:
             connection.request("POST", ROUTE, data, headers)
             response = connection.getresponse()
@@ -428,7 +434,11 @@ def route(text, conversations, model=None):
         except ModelRejection:
             # Not an ambiguous topic. Preserve the request for an explicit retry.
             raise
+        except TimeoutError:
+            logging.getLogger(__name__).warning("Router timeout, manual assignment required")
+            return [_clarify(text, ids)]
         except Exception:
+            logging.getLogger(__name__).warning("Router returned no usable plan, manual assignment required")
             return [_clarify(text, ids)]
     return [_local_part(part, candidates) for part in _split(text)]
 

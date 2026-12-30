@@ -4,8 +4,10 @@ import base64
 import hashlib
 import http.client
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import time
 
 from .contracts import SecurityError
@@ -13,10 +15,40 @@ from .model_failure import ModelRejection, NOTICES, check_provider
 from .egress import connector
 from .model_proxy import (_CREDENTIAL, MAX_REQUEST, MAX_RESPONSE, STREAM_TIMEOUT, ProxyConfig,
                           ROUTE, _validated_body)
+from .openai_responses import ResponseTurn, ToolHistory, use_responses
 from .peer_rpc import call, run
 from .tool_protocol import strict_loads
 
 WIRE_LIMIT = 6 << 20
+_LOG = logging.getLogger(__name__)
+_ROUTES = logging.getLogger(__name__ + ".route")
+_REASONING_MODEL = re.compile(r"^(?:gpt-(?:[5-9]|[1-9]\d+)|o[134])(?:[.-]|$)")
+_PERMANENT = frozenset((400, 401, 403, 404, 413, 422))
+
+
+def _route_receipt(host, model, route, outcome):
+    """Opt-in operational proof of the last-mile selection, without request data."""
+    if not _ROUTES.isEnabledFor(logging.INFO):
+        return
+    provider = {"api.openai.com":"openai", "api.deepseek.com":"deepseek"}.get(host, "other")
+    model_tag = hashlib.sha256(model.encode("utf-8")).hexdigest()[:16]
+    _ROUTES.info("inference_route provider=%s model_tag=%s api=%s outcome=%s",
+                 provider, model_tag, "responses" if route == "/v1/responses" else "chat", outcome)
+
+
+def _provider_body(packet, host, model):
+    """Adapt an already validated request without changing its local digest or token cap."""
+    approved = strict_loads(packet)
+    approved["model"] = model
+    if host != "api.deepseek.com":
+        approved.pop("thinking", None)
+    if host == "api.openai.com" and _REASONING_MODEL.match(model):
+        if "max_tokens" in approved:
+            approved["max_completion_tokens"] = approved.pop("max_tokens")
+        # These models can reject even the sampling defaults sent by older SDKs.
+        for key in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
+            approved.pop(key, None)
+    return json.dumps(approved, ensure_ascii=False, allow_nan=False).encode("utf8")
 
 
 def decode(value, limit):
@@ -35,6 +67,7 @@ class CredentialTransport:
             raise ValueError("invalid inference credential")
         self.config, self.secret, self.network = config, secret, network
         self.directory = directory
+        self._history = ToolHistory()
 
     def validate(self, req):
         if type(req) is not dict or set(req) != {"completion"}:
@@ -60,8 +93,11 @@ class CredentialTransport:
             raise SecurityError(403, "模型请求未通过核对") from None
         content_type = "text/event-stream" if stream else "application/json"
         conn = None
+        phase = "selection"
         try:
+            adapter = None
             host,route,secret,wire=self.config.host,ROUTE,self.secret,packet
+            model = self.config.model
             selection=self.directory.selected() if self.directory else None
             if selection is not None:
                 host,route,model,secret=selection
@@ -70,21 +106,42 @@ class CredentialTransport:
                 # Change only the destination and model AFTER the original
                 # proxy's schema, toolset, limits and message checks. The
                 # caller's request digest continues to identify the input.
-                approved=strict_loads(packet)
-                approved["model"]=model
-                if host!="api.deepseek.com":
-                    approved.pop("thinking",None)
-                wire=json.dumps(approved,ensure_ascii=False,allow_nan=False).encode("utf8")
+                wire = _provider_body(packet, host, model)
+            elif host == "api.openai.com":
+                wire = _provider_body(packet, host, self.config.model)
+            if host == "api.openai.com":
+                approved = strict_loads(wire)
+                if use_responses(host, route, approved["model"], approved):
+                    adapter = ResponseTurn(approved, secret, self._history)
+                    try:
+                        wire = adapter.body()
+                    except ValueError:
+                        raise SecurityError(400, "模型不支持本次请求参数") from None
+                    route = "/v1/responses"
+                    content_type = "application/json"
+            if self.secret.encode("ascii") in wire or secret.encode("ascii") in wire:
+                raise SecurityError(403, "模型请求未通过核对")
+            phase = "connect"
             conn = self.network(host, 443)
+            phase = "request"
             conn.request("POST", route, body=wire, headers={
                 "Content-Type":"application/json", "Accept":content_type, "Accept-Encoding":"identity",
                 "Authorization":"Bearer "+secret})
+            phase = "headers"
             resp = conn.getresponse()
-            check_provider(resp, stream=stream)
+            phase = "provider"
+            field = check_provider(resp, stream=stream and adapter is None)
+            if resp.status in _PERMANENT:
+                # Retrying the same rejected input through both SDK and agent
+                # only multiplies requests. The peer protocol has one terminal
+                # refusal; the provider body never leaves this process.
+                _LOG.warning("inference declined status=%d field=%s", resp.status, field or "other")
+                raise SecurityError(403, "模型服务拒绝了请求") from None
             if (resp.status != 200 or resp.getheader("Location") or
                     resp.getheader("Content-Type","").partition(";")[0].strip().lower() != content_type or
                     resp.getheader("Content-Encoding","identity").lower() != "identity"):
                 raise ValueError()
+            phase = "response"
             buf = bytearray()
             deadline = time.monotonic() + STREAM_TIMEOUT
             while time.monotonic() < deadline:
@@ -99,13 +156,25 @@ class CredentialTransport:
             if (not buf or self.secret.encode("ascii") in buf or secret.encode("ascii") in buf or
                     getattr(resp, "length", None) not in (None,0)):
                 raise ValueError()
+            if adapter:
+                phase = "adaptation"
+                try:
+                    buf = adapter.reply(bytes(buf))
+                    if len(buf) > MAX_RESPONSE or self.secret.encode("ascii") in buf or secret.encode("ascii") in buf:
+                        raise ValueError()
+                except ValueError:
+                    _LOG.warning("inference declined phase=adaptation")
+                    raise SecurityError(403, "模型响应未通过核对") from None
+            _route_receipt(host, model, route, "received")
             return {"request_sha":hashlib.sha256(packet).hexdigest(),
                     "reply":base64.b64encode(buf).decode("ascii")}
         except ModelRejection as rejection:
+            _route_receipt(host, model, route, rejection.code)
             # The shared peer RPC intentionally coarsens all exceptions. This
             # closed completion variant stays bound to the exact request.
             return {"request_sha":hashlib.sha256(packet).hexdigest(), "failure":rejection.code}
         except (OSError, ValueError, http.client.HTTPException):
+            _LOG.warning("inference unavailable phase=%s", phase)
             raise SecurityError(503,"上游模型不可用") from None
         finally:
             if conn is not None:
@@ -141,6 +210,10 @@ def main():
     p.add_argument("--owner-uid",type=int)
     p.add_argument("--owner-gid",type=int)
     a=p.parse_args()
+    if os.environ.get("PA_ROUTE_RECEIPTS") == "1":
+        _ROUTES.addHandler(logging.StreamHandler())
+        _ROUTES.setLevel(logging.INFO)
+        _ROUTES.propagate = False
     if not a.config.is_absolute() or not a.egress_socket.is_absolute():
         p.error("absolute paths required")
     try:

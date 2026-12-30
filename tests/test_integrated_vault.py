@@ -90,7 +90,7 @@ class TestCredentialIsolation(unittest.TestCase):
         self.assertEqual(upstream.requests, [])
 
     def test_no_leak_or_untrusted_reply(self):
-        for identity in ("credential", "redirect", "gzip", "size", "truncated", "html", "error"):
+        for identity in ("credential", "redirect", "gzip", "size", "truncated", "html", "server-error"):
             with self.subTest(identity=identity):
                 upstream = Stub()
                 if identity == "credential":
@@ -105,14 +105,31 @@ class TestCredentialIsolation(unittest.TestCase):
                     upstream.length = 12
                 if identity == "html":
                     upstream.headers["Content-Type"] = "text/html"
-                if identity == "error":
-                    upstream.status = 401
+                if identity == "server-error":
+                    upstream.status = 503
                 service = vault.CredentialTransport(MODEL, DEMO, upstream.connect)
                 with self.assertRaises(SecurityError) as err:
                     service(wrap(model._validated_body(TEXT, MODEL.model)))
                 self.assertEqual(err.exception.status, 503)
                 self.assertNotIn(DEMO, str(err.exception))
                 self.assertTrue(upstream.closed)
+
+    def test_unauthorized_is_terminal_and_provider_diagnostic_stays_private(self):
+        # Unlike a provider outage, repeating the same rejected credential
+        # will not recover the turn. The peer protocol exposes one refusal.
+        diagnostic = json.dumps({"error": {"message": DEMO, "code": "provider-private"}}).encode()
+        upstream = Stub(diagnostic)
+        upstream.status = 401
+        service = vault.CredentialTransport(MODEL, DEMO, upstream.connect)
+        with self.assertLogs("security.inference_vault", level="WARNING") as logs:
+            with self.assertRaises(SecurityError) as err:
+                service(wrap(model._validated_body(TEXT, MODEL.model)))
+        self.assertEqual(err.exception.status, 403)
+        self.assertEqual(len(upstream.requests), 1)
+        self.assertTrue(upstream.closed)
+        self.assertEqual(upstream.reply, diagnostic)
+        for field in (DEMO, "provider-private"):
+            self.assertNotIn(field, str(err.exception) + str(logs.output))
 
     def test_deny_mixed_transport(self):
         for credential, detector in ((DEMO, object()), (None, None)):

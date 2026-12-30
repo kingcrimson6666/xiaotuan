@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import socket
 import socketserver
@@ -28,6 +29,8 @@ from .sources import MAX_RESPONSE, catalogue, fetch_bytes, resolve_source, sourc
 READ_LIMIT = 768 * 1024
 HELLO = b"pa-inference-v1\n"
 MANAGED = b"pa-registered-model-v1 "
+OPENAI_HOST = "api.openai.com"
+MODEL_LINK = "/run/xt-model-link.sock"
 
 
 def event(target, outcome, started):
@@ -83,6 +86,60 @@ def dial(host):
         except OSError:
             continue
     raise ConnectionError("registered model unavailable")
+
+
+def _openai_link(login):
+    """Only a local proxy password crosses this link. The vault owns end-to-end TLS."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        deadline = time.monotonic() + 6
+        sock.settimeout(6)
+        sock.connect(MODEL_LINK)
+        peer = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        if struct.unpack("3i", peer)[1] != 0:  # root-created systemd socket
+            raise ConnectionError("unexpected model link owner")
+        sock.sendall(b"CONNECT api.openai.com:443 HTTP/1.1\r\nHost: api.openai.com:443\r\n"
+                     b"Proxy-Authorization: Basic " + base64.b64encode(b"xt-model:" + login)
+                     + b"\r\n\r\n")
+        header = bytearray()
+        while b"\r\n\r\n" not in header:
+            left = deadline - time.monotonic()
+            if left <= 0 or len(header) >= 4096:
+                raise ConnectionError("model link handshake limit")
+            sock.settimeout(left)
+            chunk = sock.recv(4096 - len(header))
+            if not chunk:
+                raise ConnectionError("model link closed")
+            header.extend(chunk)
+        # No application bytes can legitimately precede the vault's ClientHello.
+        status = header.partition(b"\r\n")[0]
+        if (not re.fullmatch(rb"HTTP/1\.[01] 200(?: [\x20-\x7e]*)?", status)
+                or header.partition(b"\r\n\r\n")[2]):
+            raise ConnectionError("model link declined")
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def model_dialer(registered):
+    """Opt-in only. Never read generic HTTP_PROXY or fall back on a link failure."""
+    mode = os.environ.get("XT_OPENAI_EGRESS", "direct")
+    if mode == "direct":
+        return dial
+    if mode != "local" or OPENAI_HOST not in registered:
+        raise ValueError("invalid model egress configuration")
+    directory = Path(os.environ["CREDENTIALS_DIRECTORY"])
+    login = (directory / "xt_model_login").read_bytes()
+    if not re.fullmatch(rb"[0-9a-f]{48}", login):
+        raise ValueError("invalid local model link credential")
+
+    def connect(host):
+        if host == OPENAI_HOST:
+            return _openai_link(login)
+        return dial(host)
+
+    return connect
 
 
 def relay(local, upstream):
@@ -203,7 +260,8 @@ def main():
         registered=HOSTS
     with serve(a.source_socket, {a.source_uid}, lambda req: page_request(sources, req),
                limit=READ_LIMIT, parallel=2) as pages, \
-            inference_listener(a.proxy_socket, a.proxy_uid, config.host, managed_hosts=registered) as model:
+            inference_listener(a.proxy_socket, a.proxy_uid, config.host,
+                               connect=model_dialer(registered), managed_hosts=registered) as model:
         for sock in (a.source_socket, a.proxy_socket):
             os.chown(sock, -1, a.socket_gid)
             os.chmod(sock, 0o660)

@@ -246,12 +246,10 @@
     "subagent.tail",
     "learning.frames",
     "insights.get",
-    "prompt.suggestions",
     "subscription.preview",
     "pet.info",
     "pet.info.meta",
     "pet.gallery",
-    "heartbeat.status",
     "spawn_tree.list",
     "spawn_tree.load"
   ],
@@ -282,12 +280,15 @@
     "session.activate",
     "skills.reload",
     "subagent.interrupt",
-    "subgoal.add",
-    "subgoal.remove",
-    "subgoal.clear",
-    "heartbeat.pause",
-    "heartbeat.resume",
-    "heartbeat.clear",
+    "session.control",
     "delegation.pause"
-  ]
+  ],
+  "session_controls": {
+    "subgoal.add": "添加子目标",
+    "subgoal.remove": "移除指定子目标",
+    "subgoal.clear": "清空子目标",
+    "heartbeat.pause": "暂停已有心跳任务",
+    "heartbeat.resume": "恢复已有心跳任务",
+    "heartbeat.clear": "停止已有心跳任务"
+  }
 }

@@ -14,10 +14,12 @@ NOTICES = {
 # outcomes can also include a network problem or a failure without a known cause.
 UNAVAILABLE = "model_unavailable"
 FAILED = "turn_failed"
+INTERRUPTED = "turn_interrupted"
 TURN_NOTICES = {
     **NOTICES,
     UNAVAILABLE: "模型服务暂时不可用，本次请求未完成。请稍后重试。",
     FAILED: "本次请求执行失败。重试前请先核对已执行的操作。",
+    INTERRUPTED: "任务已中断，未自动重发。重试前请先核对已执行的操作。",
 }
 _HTTP = {QUOTA: 402, RATE: 429}
 _QUOTA_CODES = frozenset({
@@ -40,6 +42,22 @@ _QUOTA_TEXT = re.compile(
     re.IGNORECASE,
 )
 _MAX_DIAGNOSTIC = 16384
+_KNOWN_FIELDS = frozenset({
+    "model", "messages", "tools", "tool_choice", "stream", "stream_options", "response_format",
+    "temperature", "top_p", "frequency_penalty", "presence_penalty", "max_tokens",
+    "max_completion_tokens", "stop", "reasoning_effort",
+})
+
+
+def _rejected_field(frame):
+    """Return a fixed category only. Never log server-selected strings or subpaths."""
+    error = frame.get("error") if isinstance(frame, dict) else None
+    param = error.get("param") if isinstance(error, dict) else None
+    if isinstance(param, str):
+        field = re.split(r"[.\[]", param, maxsplit=1)[0]
+        if field in _KNOWN_FIELDS:
+            return field
+    return "other"
 
 
 class ModelRejection(Exception):
@@ -80,6 +98,7 @@ def check_provider(response, *, stream):
     if status not in (400, 402, 403, 429) and not (status == 200 and stream and media == "application/json"):
         return
     code = None
+    field = "other"
     if (media in ("application/json", "application/problem+json") and
             response.getheader("Content-Encoding", "identity").lower() == "identity" and
             not response.getheader("Location")):
@@ -93,11 +112,14 @@ def check_provider(response, *, stream):
             raw.extend(part)
         if len(raw) <= _MAX_DIAGNOSTIC:
             try:
-                code = error_code(strict_loads(bytes(raw)))
+                frame = strict_loads(bytes(raw))
+                code = error_code(frame)
+                field = _rejected_field(frame)
             except ValueError:
                 pass
     if code or status in (402, 429):
         raise ModelRejection(code or (QUOTA if status == 402 else RATE))
+    return field
 
 
 def check_relay(response):
@@ -121,6 +143,8 @@ def receipt_code(reason):
 
 def turn_notice(payload):
     """Use only the matching failed turn's native structure, never its text."""
+    if payload.get("status") == "interrupted":
+        return TURN_NOTICES[INTERRUPTED]
     if payload.get("status") not in ("failed", "error"):
         return None
     surface = payload.get("error_surface")

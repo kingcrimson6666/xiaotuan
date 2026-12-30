@@ -49,6 +49,7 @@ export function operation(request) {
 
 export function rpcOperation(frame) {
   const method=frame?.method
+  if(method==='session.control' && !Object.hasOwn(catalog.session_controls,frame.params?.action)) return null
   if(method==='session.create' && frame.jsonrpc==='2.0' && ['string','number'].includes(typeof frame.id) &&
      typeof frame.params?.cwd==='string' && /^\/workspace(?:\/|$)/.test(frame.params.cwd)){
     const {cwd,title,request_id,profile}=frame.params
@@ -65,6 +66,26 @@ export function describe(op){
   const path=op.kind==='rpc' ? req.method : req.path.split('?')[0].slice(5)
   const group=path.split(/[./]/)[0]
   const data=op.kind==='rpc'?req.params:req.body
+  if(path==='session.control'){
+    if(!Object.hasOwn(catalog.session_controls,data?.action)||!/^[\w@.+:-]{1,190}$/.test(data.session_id||''))
+      throw fail('请先打开需要操作的会话。')
+    const args=data.args
+    if(!args||typeof args!=='object'||Array.isArray(args))throw fail('无效的会话操作。')
+    let info=''
+    if(data.action==='subgoal.add'){
+      const text=args.text
+      if(typeof text!=='string'||!text.trim()||[...text].length>500||Object.keys(args).length!==1||
+         redact('text',text)!==text||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(text))
+        throw fail('请使用不含凭据或控制字符的子目标，最多 500 字。')
+      info='子目标  '+text
+    } else if(data.action==='subgoal.remove'){
+      if(!Number.isSafeInteger(args.index)||args.index<1||args.index>=2**31||Object.keys(args).length!==1)
+        throw fail('子目标序号无效。')
+      info='第 '+args.index+' 个子目标'
+    } else if(Object.keys(args).length)throw fail('无效的会话操作。')
+    return {title:catalog.session_controls[data.action],detail:['会话  '+data.session_id,info,
+      '此次授权只对本次操作有效。'].filter(Boolean).join('\n\n')}
+  }
   if (path.startsWith('native/requests/')){
     const reject=path.endsWith('/reject')
     if(typeof data?.preview!=='string'||!data.preview||data.preview.length>2000||

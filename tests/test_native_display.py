@@ -37,6 +37,33 @@ def pages():
 
 
 class DisplayContract(unittest.TestCase):
+    def test_long_resume_keeps_exact_order_across_compaction_boundaries(self):
+        # Put a model-only record in the last slot of a page. Its visible
+        # text then arrives at the start of the following page.
+        originals, rows, messages = [], [], []
+        for i in range(1, 1201):
+            role = "user" if i % 2 else "assistant"
+            message = dict(row_id=i, role=role, content=f"visible {i}", message_uid=f"u{i}")
+            originals.append(message)
+            if i in (100, 399, 998):
+                rows.append(dict(row_id=i, row_kind="compaction", role="system", text=SECRET))
+                messages.append(dict(message, content=SECRET + MARKER + message["content"],
+                                     _compressed_summary=True, api_content=SECRET))
+            else:
+                messages.append(message.copy())
+            rows.append(dict(row_id=i, row_kind="message", role=role, text=message["content"]))
+        projection = ResumeProjection.begin("long", dict(session_id="long", messages=messages))
+        call = projection.request()
+        for offset in range(0, len(rows), 100):
+            self.assertEqual(call["params"].get("cursor"), str(offset) if offset else None)
+            call = projection.accept(dict(session_id="long", reset=not offset,
+                                          rows=rows[offset:offset+100], next_cursor=str(offset+100)))
+        self.assertIsNone(projection.accept(dict(session_id="long", rows=[])))
+        result = projection.finish()
+        self.assertEqual(result["message_count"], len(originals))
+        self.assertEqual(result["messages"], originals)
+        self.assertNotIn(SECRET, json.dumps(result))
+
     def test_normal_resume_needs_no_extra_call(self):
         self.assertIsNone(ResumeProjection.begin("s", dict(session_id="s", messages=[dict(content="ok")])))
         self.assertIsNone(ResumeProjection.begin("s", dict(session_id="s", message_count=12)))

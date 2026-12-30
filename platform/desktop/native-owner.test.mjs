@@ -14,6 +14,33 @@ test('keep status, session list, external profiles and login out of management',
   assert.equal(rpcOperation({jsonrpc:'2.0',id:1,method:'config.set',params:{key:'profile'}}),null)
   assert.equal(rpcOperation({jsonrpc:'2.0',id:'s',method:'session.archive'}).confirm,true)
 })
+test('session controls carry the exact confirmed action and do not authorize the entire RPC',()=>{
+  const control=(action,args={})=>rpcOperation({jsonrpc:'2.0',id:1,method:'session.control',
+    params:{session_id:'fixture',action,args}})
+  for(const action of ['heartbeat.pause','heartbeat.resume','heartbeat.clear','subgoal.clear']) {
+    const op=control(action)
+    assert.equal(op.confirm,true)
+    assert.match(describe(op).detail,/fixture/)
+  }
+  assert.match(describe(control('subgoal.add',{text:'整理需求'})).detail,/整理需求/)
+  assert.match(describe(control('subgoal.remove',{index:5})).detail,/第 5 个/)
+  assert.throws(()=>describe(control('subgoal.add',{text:'two\nlines'})))
+  assert.throws(()=>describe(control('subgoal.remove',{index:0})))
+  assert.equal(control('loop.resume'),null)
+  assert.equal(control('unlisted'),null)
+})
+
+test('the main menu can read the catalog but switching the cloud default needs a scoped confirmation',()=>{
+  assert.equal(operation({path:'/api/model/options?explicit_only=1'}).confirm,false)
+  const body={provider:'example',model:'shared-model',scope:'main'}
+  const op=operation({path:'/api/model/set',method:'POST',body})
+  assert.equal(op.confirm,true)
+  assert.deepEqual(op.request.body,body)
+  const detail=describe(op).detail
+  assert.match(detail,/这台云电脑的默认模型/)
+  assert.match(detail,/example/)
+  assert.match(detail,/shared-model/)
+})
 test('native tool decisions display the exact operation, separate approve/reject and hide credentials',()=>{
   const op=verb=>operation({method:'POST',path:'/api/native/requests/id/'+verb,
     body:{digest:'0'.repeat(64),preview:'read /workspace/a.md'}})

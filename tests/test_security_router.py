@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from intelligence import _configured_model
+from intelligence import _configured_model, route
 from security.model_bridge import configure_router_environment
 
 
@@ -28,6 +28,30 @@ class ProtectedRouter(unittest.TestCase):
             self.assertEqual(connection.request.call_args.args[3], {"Content-Type": "application/json"})
             direct.assert_not_called()
             self.assertNotIn("PA_ROUTER_API_KEY", os.environ)
+
+    def test_slow_private_router_finishes_once_and_preserves_text_on_timeout(self):
+        text = "为社区读书会构思一个简短的名称"
+        plan = {"parts": [{"text": text, "action": "new", "title": "社区读书会"}]}
+        with patch.dict(os.environ, {"PA_ROUTER_SOCKET": "/run/fixture.sock", "PA_ROUTER_MODEL": "fixture"}), \
+                patch("security.model_bridge.ModelUnixConnection") as connector:
+            connection = connector.return_value
+            reply = MagicMock(status=200)
+            reply.read.return_value = json.dumps({"choices": [{"message": {"content": json.dumps(plan)}}]}).encode()
+            def after_policy_review():
+                if connection.timeout < 7:
+                    raise TimeoutError()
+                return reply
+            connection.getresponse.side_effect = after_policy_review
+            self.assertEqual(route(text, []), plan["parts"])
+            self.assertLessEqual(connection.timeout, 15)
+            self.assertEqual(connection.request.call_count, 1)
+            connection.getresponse.side_effect = TimeoutError("private example")
+            with self.assertLogs("intelligence", level="WARNING") as logs:
+                fallback = route(text, [])
+            self.assertEqual((fallback[0]["action"], fallback[0]["text"]), ("clarify", text))
+            self.assertEqual(connection.request.call_count, 2)
+            self.assertNotIn("private example", str(logs.output))
+            self.assertNotIn(text, str(logs.output))
 
     def test_missing_stage3_model_configuration_removes_legacy_direct_access(self):
         env = {"PA_ROUTER_URL": "https://model.example/v1/chat/completions",

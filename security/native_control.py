@@ -95,6 +95,23 @@ def _scope(obj):
             _scope(sub)
 
 
+def validate_session_control(params):
+    # The canonical RPC is a multiplexer. Never admit a new backend action
+    # just because the outer method is known or a device signed the request.
+    check(set(params) <= {"session_id", "action", "args", "profile"})
+    sid, action, args = params.get("session_id"), params.get("action"), params.get("args")
+    check(isinstance(sid, str) and SEGMENT.fullmatch(sid))
+    check(isinstance(action, str) and action in ACTIONS["session_controls"] and type(args) is dict)
+    if action == "subgoal.add":
+        text = args.get("text")
+        check(set(args) == {"text"} and isinstance(text, str) and text.strip() and len(text) <= 500)
+        check(not SECRET_TEXT.search(text) and not re.search(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", text))
+    elif action == "subgoal.remove":
+        check(set(args) == {"index"} and type(args["index"]) is int and 1 <= args["index"] < 2**31)
+    else:
+        check(not args)
+
+
 def http_target(op):
     check(type(op) is dict and set(op) == {"verb", "path", "body"})
     verb, raw, body = op["verb"], op["path"], op["body"]
@@ -230,6 +247,8 @@ class OwnerProof:
                 check(set(params)<={"profile","include_sessions"})
             if action=="gateway.ping":
                 check(set(params)<={"profile","ts","time","timestamp","nonce"})
+            if action=="session.control":
+                validate_session_control(params)
             if action=="plugins.manage":
                 check(params.get("action")=="list" and set(params)<={"action","profile"})
             if action=="session.mutate":
@@ -252,7 +271,9 @@ class OwnerAccess:
             probe=OwnerProof(entry["device"],raw)
             check(secrets.compare_digest(probe.fingerprint,entry["sha256"]))
             self.devices[(entry["account"],entry["device"])]=raw
-        self.slots=asyncio.Semaphore(6)
+        # The same 2 GiB computer also hosts inference, MySQL and Hermes.
+        # Bound concurrent profile allocations across all owner connections.
+        self.slots=asyncio.Semaphore(3)
         self.local=local
 
     def proof(self, lease):
@@ -356,7 +377,8 @@ class OwnerChannel:
                 await self.access.local.project(self.lease,frame["params"])
                 check(await asyncio.to_thread(self.lease.allowed))
             if request["method"]=="session.create":
-                request=dict(request,params=dict(request["params"],source="desktop",toolsets=["pa_safe"],cwd_explicit=True))
+                from .native_relay import desktop_create
+                request=dict(request,params=desktop_create(request["params"],safe_tools=True,workspace=True))
             # Only the outer opaque ID is returned over the authenticated socket.
             # Desktop restores its own RPC ID after matching a live pending request.
             return dict(request,jsonrpc="2.0",id=uid)

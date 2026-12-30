@@ -87,6 +87,20 @@ class NativeWorkspace:
                 pass
             return 503,{"detail":"安全区暂时未返回结果，请刷新后核对"}
 
+        if path=="profiles/default" and verb=="GET":
+            # Hermes serves the roster and a separate active-profile route.
+            # A profile-by-name route only exists for edits and removal.
+            status,roster=await original("GET","profiles",{"profile":"default"},None)
+            if status!=200:
+                return status,roster
+            rows=roster.get("profiles") if isinstance(roster,dict) else None
+            if not isinstance(rows,list):
+                return 502,{"detail":"云端用户配置列表格式无效。"}
+            for row in rows:
+                if isinstance(row,dict) and row.get("name")=="default":
+                    return 200,{k:row[k] for k in ("name","is_default","skill_count","gateway_running",
+                                                   "description","description_auto","display_name","bot_title") if k in row}
+            return 404,{"detail":"未找到默认用户配置。"}
         if path.startswith(("fs/","files/","git/","terminal/","mcp/","native/requests","plugins/kanban/")):
             if path=="mcp/catalog" and verb=="GET":
                 code,personal=await worker("workspace")

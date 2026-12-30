@@ -58,6 +58,29 @@ class AccessTest(unittest.TestCase):
     def setUp(self):
         self.user=Identity()
 
+    def test_session_controls_are_confirmed_per_action_and_validate_arguments(self):
+        def send(action, args, approved=True, **extra):
+            request = dict(method="session.control", id=1,
+                           params=dict(session_id="fixture", action=action, args=args, **extra))
+            self.assertIsNone(permitted_frame(dict(request,jsonrpc="2.0")))
+            ticket = self.user.sign(request, approved, kind="rpc")
+            return self.user.proof.verify(ticket, "desktop")
+        for action, args in (("subgoal.add", {"text": "整理需求"}), ("subgoal.remove", {"index": 1}),
+                             ("subgoal.clear", {}), ("heartbeat.pause", {}), ("heartbeat.resume", {}),
+                             ("heartbeat.clear", {})):
+            with self.assertRaises(control.ControlDenied):
+                send(action, args, approved=False)
+            kind, accepted = send(action, args, profile="default")
+            self.assertEqual(kind, "rpc")
+            self.assertEqual(accepted["params"]["action"], action)
+        for action, args in (("loop.resume", {}), ("other", {}), ("subgoal.remove", {"index": 0}),
+                             ("subgoal.remove", {"index": True}), ("subgoal.add", {"text": "  "}),
+                             ("subgoal.add", {"text": "one\nmore"}), ("heartbeat.resume", {"index": 1})):
+            with self.assertRaises(control.ControlDenied):
+                send(action, args)
+        with self.assertRaises(control.ControlDenied):
+            send("heartbeat.resume", {}, profile="other")
+
     def test_separate_from_chat_and_profile_scoped(self):
         self.assertIsNone(permitted_frame({"jsonrpc":"2.0","id":3,"method":"xt.owner.invoke","params":{}}))
         for path in ("skills/../env","config?profile=unrelated","skills?profile=default&profile=other",
@@ -280,6 +303,39 @@ class ModelTest(unittest.TestCase):
         result=self.protected({"completion":base64.b64encode(raw).decode()})
         self.assertEqual(result["request_sha"],hashlib.sha256(raw).hexdigest())
         return self.up.calls[-1]
+
+    def test_composer_and_settings_follow_one_cloud_default_across_clients(self):
+        # Separate readers share only the cloud computer's persisted directory.
+        settings=models.ModelDirectory(self.path,"fixture",self.up.network)
+        def check_default(provider,model):
+            status,menu=self.directory("GET","model/options",{"explicit_only":"1"},None)
+            self.assertEqual(status,200)
+            self.assertEqual((menu["provider"],menu["model"]),(provider,model))
+            active=[row for row in menu["providers"] if row["is_current"]]
+            self.assertEqual([row["slug"] for row in active],[provider])
+            self.assertIn(model,active[0]["models"])
+            status,info=settings("GET","model/info",{},None)
+            self.assertEqual(status,200)
+            self.assertEqual((info["provider"],info["model"]),(provider,model))
+            self.assertNotIn(self.key,str((menu,info)))
+
+        check_default(models.DEFAULT,"fixture")
+        self.invoke("PUT","env",{"key":"OPENAI_API_KEY","value":self.key})
+        check_default(models.DEFAULT,"fixture")
+        # An ID entered in Settings can be absent from the original presets.
+        choice={"provider":"openai-api","model":"gpt-test-only","scope":"main"}
+        self.invoke("POST","model/set",choice)
+        check_default("openai-api","gpt-test-only")
+        self.assertEqual(self.up.calls,[])
+        host,_,_,_,payload,_=self.complete()
+        self.assertEqual((host,json.loads(payload)["model"]),("api.openai.com","gpt-test-only"))
+        self.assertEqual(settings("POST","model/set",{},dict(choice,scope="session"))[0],422)
+        check_default("openai-api","gpt-test-only")
+        reset={"provider":models.DEFAULT,"model":"fixture","scope":"main"}
+        self.assertEqual(settings("POST","model/set",{},reset)[0],200)
+        check_default(models.DEFAULT,"fixture")
+        self.up.reply=b'{"choices":[]}'
+        self.assertEqual(self.complete()[0],"unit.invalid")
 
     def test_default_update_switch_real_transport_and_remove(self):
         self.invoke("PUT","env",self.data)

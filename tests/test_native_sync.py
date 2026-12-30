@@ -350,6 +350,53 @@ class NativeInterop(unittest.TestCase):
         with self.store.tx() as db:
             self.assertEqual(db.execute("SELECT count(1) FROM attempts").fetchone()[0],1)
 
+    def test_orphaned_admission_advances_only_the_following_turn(self):
+        from hermes_backend import completed, TurnFailed
+        from native_sync import settled_rows
+        cid,job,watcher=self._failed_turn("billing")
+        # The conversation can contain an older billing failure. The new
+        # interrupted turn has its own admission, not a provider rejection.
+        self.engine.finish(job,"unknown",error="连接已断开")
+        self.engine.submit("owner","following",cid,"后续消息")
+        with closing(sqlite3.connect(self.homes["owner"]/"state.db")) as db, db:
+            db.execute("UPDATE session_admissions SET status='pending',outcome='interrupted'")
+            db.commit()
+            watcher.poll("owner")
+            self.assertIsNone(self.engine.claim())
+            db.execute("UPDATE session_admissions SET status='terminal',outcome='unknown'")
+            db.commit()
+            watcher.poll("owner")
+            self.assertIsNone(self.engine.claim())
+            db.execute("UPDATE session_admissions SET outcome='interrupted'")
+            for content in ('{', '{"result":{"completed":true}}',
+                            '{"result":{"persisted_turn":{"final_assistant_row_id":5}}}'):
+                db.execute("UPDATE state_meta SET value=? WHERE key='gateway.admission.result.v1.receipt'",(content,))
+                db.commit()
+                watcher.poll("owner")
+                self.assertIsNone(self.engine.claim())
+            db.execute("UPDATE state_meta SET value=? WHERE key='gateway.admission.result.v1.receipt'",
+                       ('{"result":{"interrupted":true,"completed":false}}',))
+            for outcome in ("cancelled","canceled","aborted","interrupted"):
+                db.execute("UPDATE session_admissions SET outcome=?",(outcome,))
+                db.commit()
+                entry,=settled_rows(self.homes["owner"],{"failed-turn":cid},set())
+                self.assertEqual(entry,(cid,"receipt",{"submission_id":job["id"],"failure_code":"turn_interrupted"}))
+        self.engine.accept_native_failure("owner",cid,"other",entry[2])
+        self.assertIsNone(self.engine.claim())
+        watcher.poll("owner")
+        watcher.poll("owner")
+        previous=self.store.request("owner","failure")["dispatches"][0]
+        self.assertEqual((previous["status"],previous["error_code"]),("failed","turn_interrupted"))
+        self.assertNotIn("额度",previous["error"])
+        self.assertIn("中断",previous["error"])
+        self.assertEqual(self.engine.claim()["request_id"],"following")
+        self.assertIsNone(self.engine.claim())
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attempts").fetchone()[0],2)
+        with self.assertRaisesRegex(TurnFailed,"已中断"):
+            completed([{"type":"message.complete","admission_id":"receipt",
+                        "payload":{"status":"interrupted","failure_reason":"billing"}}],"receipt")
+
     def test_watcher_releases_live_worker_without_waiting_for_missing_failed_frame(self):
         import asyncio
         from hermes_backend import TurnFailed

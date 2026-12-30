@@ -27,16 +27,68 @@ READINESS = {
 PARAMETERS = {
     **dict.fromkeys(READINESS, ()),
     "runtime.describe": set(),
-    "session.list": {"limit", "offset"},
+    "session.list": {"limit", "scope", "cursor"},
     "session.create": {"request_id", "title"},
     "session.resume": {"session_id", "defer_history", "omit_messages"},
     "session.events.since": {"session_id", "replay_epoch", "last_sequence", "last_seen"},
     "session.status": {"session_id"},
-    "session.transcript": {"session_id", "after", "limit", "before"},
+    "session.transcript": {"session_id", "limit", "cursor", "order"},
     "session.control.read": {"session_id"},
-    "prompt.submit": {"session_id", "submission_id", "text", "expected_sequence"},
-    "prompt.interrupt": {"session_id", "submission_id"},
+    "prompt.submit": {"session_id", "submission_id", "text", "queued", "interrupted",
+                      "voice_turn", "voice_context", "surface", "title_preview"},
 }
+
+
+class NativeRequestError(ValueError):
+    """A user-visible refusal before admission. Never include request content."""
+
+
+def desktop_create(params, *, safe_tools, workspace=False):
+    # The canonical contract names the surface "gui". "desktop" is a
+    # client identity label, not a permitted session.create source.
+    result = {k: params[k] for k in ("request_id", "title") if k in params}
+    if workspace:
+        # Only OwnerChannel calls this after the signed directory check.
+        result.update(cwd=params["cwd"], cwd_explicit=True)
+        if "profile" in params:
+            result["profile"] = params["profile"]
+    result.update(source="gui", toolsets=["pa_safe"] if safe_tools else [])
+    return result
+
+
+def _page_params(method, params, clean):
+    # Private history projection uses its own cursors. A client can only
+    # return the wire protocol's opaque string, never an internal object.
+    cursor = params.get("cursor")
+    if cursor is None or not isinstance(cursor, str):
+        clean.pop("cursor", None)
+    elif not 1 <= len(cursor) <= 8192 or not cursor.isprintable():
+        raise NativeRequestError("历史分页标记无效，请重新打开会话。")
+    if "limit" in clean and (type(clean["limit"]) is not int or not 1 <= clean["limit"] <= 500):
+        raise NativeRequestError("每次请读取 1 到 500 条记录。")
+    if method == "session.list":
+        if clean.get("scope", "live") not in ("live", "stored") or params.get("offset", 0) not in (None, 0):
+            raise NativeRequestError("会话列表需要使用新版本的分页方式，请刷新。")
+    elif clean.get("order", "oldest") not in ("oldest", "latest") or any(
+            params.get(k) is not None for k in ("before", "after")):
+        raise NativeRequestError("会话历史需要使用新版本的分页方式，请刷新。")
+
+
+def _prompt_params(params, clean):
+    for key in ("queued", "interrupted", "voice_turn"):
+        if key in clean and type(clean[key]) is not bool:
+            raise NativeRequestError("排队或语音选项无效，消息未发送。")
+    for key, size in (("surface", 48), ("title_preview", 4096), ("voice_context", 16384)):
+        if clean.get(key) is None:
+            clean.pop(key, None)
+        elif not isinstance(clean[key], str) or len(clean[key]) > size or "\x00" in clean[key]:
+            raise NativeRequestError("消息附加信息无效或过长，消息未发送。")
+    if params.get("display_kind") is not None:
+        raise NativeRequestError("云端会话暂不支持隐藏输入，消息未发送。")
+    if params.get("attachments") not in (None, []):
+        # A client-local path has no meaning on the cloud computer. It must
+        # never be treated as a host path or silently sent as a text turn.
+        raise NativeRequestError("此图片尚未安全上传到云端，消息未发送。请保留草稿或移除附件。")
 
 
 def permitted_frame(frame, *, safe_tools=False):
@@ -50,7 +102,11 @@ def permitted_frame(frame, *, safe_tools=False):
         return None
     clean = {key: value for key, value in params.items() if key in PARAMETERS[method]}
     if method == "session.create":
-        clean.update(source="desktop", toolsets=["pa_safe"] if safe_tools else [])
+        clean = desktop_create(clean, safe_tools=safe_tools)
+    elif method in ("session.list", "session.transcript"):
+        _page_params(method, params, clean)
+    elif method == "prompt.submit":
+        _prompt_params(params, clean)
     return dict(jsonrpc="2.0", id=frame["id"], method=method, params=clean)
 
 
@@ -239,7 +295,12 @@ def native_application(upstream, grants, *, upstream_socket=None, safe_tools=Fal
                                     print("native_owner_access",type(exc).__name__,flush=True)
                                     await client_ws.send_json(owner.failure(uid,exc))
                             continue
-                        clean = permitted_frame(frame, safe_tools=safe_tools)
+                        try:
+                            clean = permitted_frame(frame, safe_tools=safe_tools)
+                        except NativeRequestError as exc:
+                            await client_ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                                "code": -32602, "message": str(exc)}})
+                            continue
                         if clean is not None and not str(clean["id"]).startswith(relay_id_prefix):
                             if clean["method"] in READINESS or clean["method"] in ("session.resume", "session.transcript"):
                                 if len(pending) >= 16:

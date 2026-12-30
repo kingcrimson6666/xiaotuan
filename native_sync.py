@@ -301,7 +301,7 @@ class NativeDirectory:
 
 def settled_rows(home, owners, seen):
     """Return committed replies and closed failure codes for authorized sessions only."""
-    from security.model_failure import receipt_code
+    from security.model_failure import INTERRUPTED, receipt_code
     path=Path(home).resolve() / "state.db"
     final=[]
     failures=[]
@@ -311,9 +311,29 @@ def settled_rows(home, owners, seen):
             return final
         can_remap = {"message_uid", "compacted"} <= {r[1] for r in db.execute("PRAGMA table_info(messages)")}
         admissions=db.execute("""SELECT admission_id,target_session_id,request_id,outcome FROM session_admissions
-                              WHERE status='terminal' AND outcome IN ('completed','failed') ORDER BY seq""")
+                              WHERE status='terminal'
+                              AND outcome IN ('completed','failed','interrupted','cancelled','canceled','aborted')
+                              ORDER BY seq""")
         for aid,logical,submission,outcome in admissions:
             if logical not in owners or aid in seen:
+                continue
+            if outcome in ("interrupted","cancelled","canceled","aborted"):
+                # An orphaned gateway turn can close without a final frame. Only
+                # a durable terminal admission can unblock the matching FIFO.
+                # Never infer this from elapsed time, error text or a disconnect.
+                # If another durable record claims success, keep the barrier:
+                # a conflicting receipt is not proof that execution stopped.
+                conflict=db.execute("""SELECT CASE
+                    WHEN length(CAST(value AS BLOB))>4194304 OR NOT json_valid(value) THEN 1
+                    WHEN json_extract(value,'$.result.persisted_turn.final_assistant_row_id') IS NOT NULL
+                      OR json_extract(value,'$.result.completed')=1
+                      OR json_extract(value,'$.result.status') IN ('completed','success') THEN 1
+                    ELSE 0 END FROM state_meta WHERE key=?""",
+                    ("gateway.admission.result.v1."+aid,)).fetchone()
+                if conflict and conflict[0]:
+                    continue
+                failures.append((owners[logical],aid,dict(submission_id=submission,
+                    failure_code=INTERRUPTED)))
                 continue
             if outcome == "failed":
                 # No transcript row exists for many failed turns. Consult only the

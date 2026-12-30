@@ -1,13 +1,13 @@
 """One conservative interpretation of reminder controls for both intake paths."""
 import re
 
-from .scheduling import CLOCK, DATE, WEEKDAY, clock_of, day_of, instant, zone_for
+from .scheduling import CLOCK, DATE, NOTIFY, WEEKDAY, clock_of, day_of, instant, zone_for
 
 
 _ACTION = re.compile(r"取消|撤销|停止|停掉|暂停|恢复")
 _NEGATED = re.compile(r"(?:不要|不用|别|无需|不必|不要再|没有|没让|并未|不想|不)\s*(?:再|把[^，。！？]{1,60}|帮我|给我|让你)?"
                       r"(?:取消|撤销|停止|停掉|暂停|恢复)")
-_QUESTION = re.compile(r"[?？]|怎么|如何|能否|是否|要不要|可不可以|是不是|吗[。！]?$|呢[。！]?$")
+_QUESTION = re.compile(r"[?？]|怎么|如何|能否|是否|要不要|可不可以|是不是|有哪些|哪几|吗[。！]?$|呢[。！]?$")
 _DECLINE = re.compile(r"(?:不用|不要|别|无需|不必|不)(?:再|继续)?(?:给我|帮我)?(?:提醒|跟进)|"
                       r"(?:提醒|跟进)(?:就)?(?:不用了|不要了|不需要了)|放弃换机|不换电脑")
 _CONTROL = re.compile(r"(?:提醒|跟进|授权|这件事|该事项|这个任务)|停掉|^(?:请|帮我)?(?:暂停|恢复|取消)(?:了|一下)?[。！]?$")
@@ -15,6 +15,26 @@ _TARGET = re.compile(r"(?:^请你?|^麻烦你?|^帮我|^以后|^先|^把|^将|�
                      r"不用了?|不要了?|不需要了?|别再?|无需|不必|再?(?:的?提醒我?|的?跟进)|"
                      r"了(?=[。！]?$)|掉(?=[。！]?$)|一下|[，。！\s])")
 _RELATIVE_DAY = re.compile(r"后天|明天|明早|明晚|明日|今天|今晚|今日")
+_REPORTED = re.compile(
+    r"(?:[他她您]|对方|同事|老板|家人|老师|(?:^|[，,。 ])(?:小(?!时)|老)[\u4e00-\u9fff]{1,2})(?:刚|曾|已经|总是|会|要|请|让|帮忙)?"
+    r"(?:提醒|通知|叫)我|(?:说|让我|让你|告诉我|问我|收到通知)[，,:： ]?.{0,18}(?:提醒|通知|叫)我"
+    r"|(?:不要|不想|不用|没有(?!收到)|没说|没请|没让|别|无需|不必|不需要|不能|请勿|不再).{0,18}(?:提醒|通知|叫)我"
+    r"|(?:提醒|通知|叫)我(?:了|的[人事]|过)|怎么|如何|什么叫|示范"
+    r"|(?:让|叫|请|委托|提醒)(?:同事|主管|朋友|[他她]|小[\u4e00-\u9fff]|老[\u4e00-\u9fff]).{0,12}(?:提醒|通知|叫)我"
+    r"|(?:之前|上次|昨天|先前|前天|已经|曾经|刚才).{0,14}(?:提醒|通知|叫)我"
+)
+
+
+def requested(text):
+    """A personal alert never grants permission to notify a different recipient."""
+    if not NOTIFY.search(text) or _REPORTED.search(text):
+        return False
+    if re.search(r"帮我提醒(?!我|一下|下|[，。 ！]|$)|请你提醒(?!我|一下|下|[，。 ！]|$)", text):
+        return False
+    if re.search(r"叫我", text) and not re.search(
+            r"(?:到时|到点|记得|后|钟|点|分|刻|半|时|\d|早上|晚上|明早|叫醒)[，, ]*(?:再)?叫我", text):
+        return False
+    return not re.search(r"[?？]|是否|是不是|要不要", text)
 
 
 def control(text):
@@ -50,9 +70,13 @@ def matches_time(item, text, now):
         return False
     try:
         zone = zone_for(text, fallback=zone_for(item["timezone"]))
-        local = instant(scheduled).astimezone(zone)
         day = day_of(text, now.astimezone(zone))
         clock = clock_of(text)
+        for value in (scheduled, item["due_at"] if item.get("lead") else None):
+            if value:
+                local = instant(value).astimezone(zone)
+                if (not day or local.date() == day.date()) and (not clock or (local.hour, local.minute) == clock):
+                    return True
     except (ValueError, OverflowError):
         return False
-    return (not day or local.date() == day.date()) and (not clock or (local.hour, local.minute) == clock)
+    return False

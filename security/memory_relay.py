@@ -23,8 +23,8 @@ SOCKET_BUDGET = .4
 CONTEXT_PREFIX = "PA-RECALL-V1 "
 
 
-def recall_for_turn(database, account, session_id, query, *, now=None):
-    from assistant import items, memory
+def recall_for_turn(database, account, session_id, query, *, now=None, ranker=None):
+    from assistant import agenda, items, memory
     from assistant.context import compose
     from native_sync import bound_conversation
 
@@ -40,11 +40,19 @@ def recall_for_turn(database, account, session_id, query, *, now=None):
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 500)
             db.execute("BEGIN")
             bound = bound_conversation(db, account, session_id)
-            if not bound:
+            if not bound or not memory.sanitize(query) or db.execute(
+                    "SELECT 1 FROM pa_mem_rules WHERE account=? AND kind='cid' AND key=?",
+                    (account, bound)).fetchone():
                 return ""
-            facts = [fact for fact in memory.recall(db, account, query, now)
-                     if not (fact["cid"] == bound and fact["text"].strip() == query.strip())]
-            context = compose(facts, items.constraints(db, account, now, query))
+            version = memory.epoch(db, account)
+            schedule = agenda.upcoming(db, account, query, now)
+            facts = [] if schedule is not None else memory.recall(
+                db, account, query, now, ranker=ranker, exclude_cid=bound)
+            receipts = [] if schedule is not None else items.receipts(db, account, bound, query, now)
+            context = compose(facts, items.constraints(db, account, now, query), receipts, schedule)
+            db.rollback()
+            if memory.epoch(db, account) != version:
+                return ""
             return context if time.monotonic() <= deadline else ""
     except (sqlite3.Error, ValueError, OSError):
         return ""
@@ -103,7 +111,7 @@ def request_recall(socket_path, session_id, query):
     return ""
 
 
-def handle_connection(connection, database, account, *, peer_allowed):
+def handle_connection(connection, database, account, *, peer_allowed, ranker=None):
     deadline = time.monotonic() + SOCKET_BUDGET
     try:
         if not peer_allowed(connection):
@@ -111,7 +119,7 @@ def handle_connection(connection, database, account, *, peer_allowed):
         request = _read_message(connection, MAX_REQUEST, deadline)
         if not _valid_request(request):
             return
-        context = recall_for_turn(database, account, request["session_id"], request["query"])
+        context = recall_for_turn(database, account, request["session_id"], request["query"], ranker=ranker)
         response = encode({"context": context})
         connection.settimeout(_remaining(deadline))
         connection.sendall(response if len(response) <= MAX_RESPONSE else b'{"context":""}\n')
@@ -120,7 +128,21 @@ def handle_connection(connection, database, account, *, peer_allowed):
         return
 
 
+def prepare_recall(database, account):
+    """Keep module imports and vocabulary verification outside the first client deadline."""
+    from assistant import items, word_vectors  # noqa: F401
+    from assistant.context import compose  # noqa: F401
+    from assistant.local_encoder import BackgroundIndex
+    from native_sync import bound_conversation  # noqa: F401
+
+    word_vectors.model()
+    if os.environ.get("PA_SENTENCE_MODEL"):
+        return BackgroundIndex(database, account)
+    return None
+
+
 def main():
+    import logging
     from .model_proxy import LimitedHTTPServer, _peer_check
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -139,7 +161,7 @@ def main():
 
     class Handler(BaseRequestHandler):
         def handle(self):
-            handle_connection(self.request, options.database, options.account, peer_allowed=allowed)
+            handle_connection(self.request, options.database, options.account, peer_allowed=allowed, ranker=ranker)
 
     listener = socket.socket(fileno=3)
     if (listener.family != socket.AF_UNIX or listener.type != socket.SOCK_STREAM
@@ -148,7 +170,17 @@ def main():
         listener.close()
         parser.error("Unexpected activated listener")
     with LimitedHTTPServer(listener, Handler) as server:
-        server.serve_forever()
+        # Fixed lifecycle events only. Neither the query nor exception contents are logged.
+        lifecycle = logging.getLogger("assistant.local_encoder")
+        lifecycle.setLevel(logging.INFO)
+        lifecycle.addHandler(logging.StreamHandler())
+        lifecycle.propagate = False
+        ranker = prepare_recall(options.database, options.account)
+        try:
+            server.serve_forever()
+        finally:
+            if ranker:
+                ranker.close()
 
 
 if __name__ == "__main__":

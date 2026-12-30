@@ -38,6 +38,8 @@ sequenceDiagram
 
 ## 记忆与主动性
 
+从[一条消息如何成为记忆或提醒](assistant-memory.md)可以看到产品服务、只读检索进程和事项账本的分工。其他个人助理的公开设计与取舍见[调研记录](personal-assistant-research.md)。
+
 个人信息带有来源和时间。检索时按账号、有效期与允许使用的范围筛选。用户更正或忘记一条事实后，即使重新处理历史也需要遵循原有选择。可从[记忆规则](../assistant/memory_rules.py)、[检索实现](../assistant/memory.py)以及[验收样例](../tests/test_pa_memory.py)顺序阅读。
 
 事项和目标由[个人助理服务](../assistant/service.py)管理。简报和回顾按事情组织证据，区分提出方案、形成草稿与完成动作。产品的主要数据来自用户主动提供的材料与允许读取的对话，未接入个人 IM 消息流。

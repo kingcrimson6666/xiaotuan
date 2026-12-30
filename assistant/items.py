@@ -6,9 +6,9 @@ import re
 from datetime import datetime, timedelta
 from itertools import islice
 
-from . import planning, reminder_intent
+from . import agenda, availability, meetings, opportunities, planning, reminder_intent
 from .memory_rules import sanitize
-from .scheduling import (NUMBER, add_months, clock_of, instant, iso, next_week,
+from .scheduling import (NUMBER, add_months, cadence, clock_of, instant, iso, next_occurrence,
                          number, shifted, timing, wall, zone_for)
 
 LIVE = {"active", "waiting"}
@@ -21,11 +21,18 @@ UNTRUSTED = re.compile(r'如果|假如|假设|比如|例如|引用|转述|转发
                        r'没答应|未答应|没有答应|不答应|并未承诺|并未答应|是否答应|要是|假装|模拟|'
                        r'说过|举例|通知[:：]|纪要[:：]|[他她]让我|打算让|不要帮我跟进|吗[。！]?\s*$')
 FINISH = re.compile(r"已(?:经)?(?:发给|提交|交付|交给|交了|发了|送达|交完)|已完成交付|已经完成了|交给对方了")
+RECEIVED = re.compile(r"(?:已经?|确认|确实)收到(?:了)?|收到[了啦]")
+AGREED = re.compile(r"我(?:和|跟|与)([^，。、\s没未不]{1,8}?)(?:说好|约好|约定好?)(?:了)?")
+PROMISE = re.compile(r"答应|承诺|我负责|我要交|我会交")
+WAITING = re.compile(r"(?:还没|尚未|没|未)(?:有)?(?:收到|看到|拿到|等到|记录|回复|交付|发来)"
+                     r"[^?？。]{0,18}?(?:就|再|请)?(?:问我|提醒我|通知我)")
 CHANGE = re.compile("改到|改为|提前到|延期至|推迟到|改成|挪到|换到|延到")
-NEGATIVE = re.compile(r"未(?:发给|提交|交付|交给)|没(?:有)?(?:发|交)|还没|[?？]|了吗|不是|不要|别再")
+NEGATIVE = re.compile(r"未(?:发给|提交|交付|交给|收到)|没(?:有)?(?:发|交|收到)|还没|[?？]|了吗|不是|不要|别再")
 
 
 def initialize(db):
+    availability.initialize(db)
+    opportunities.initialize(db)
     for sql in (
         "CREATE TABLE IF NOT EXISTS pa_items(account TEXT,id TEXT,body TEXT NOT NULL,"
         " wake REAL,revision INTEGER,PRIMARY KEY(account,id))",
@@ -134,7 +141,46 @@ def constraints(db, account, now, query):
             and instant(item["created_at"]) <= now]
 
 
-def forget(db, account, source_id):
+def receipts(db, account, cid, query, now):
+    """Only the latest matching, trusted user turn may report the live scheduler status."""
+    from .memory import forbidden
+    if (not (reminder_intent.requested(query) or reminder_intent.control(query) or "跟进" in query)
+            or not sanitize(query) or UNTRUSTED.search(query)):
+        return []
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_input'").fetchone():
+        return []
+    # A queued turn may already have a successor. Match the exact instruction, and
+    # test trust *after* selecting it so a newer untrusted copy masks an old grant.
+    row = db.execute("""SELECT r.id,r.text,r.created_at,p.trusted,p.done FROM (
+        SELECT account,id,text,created_at,rowid AS ordinal FROM records
+        WHERE account=? AND conversation_id=? AND role='user'
+        ORDER BY created_at DESC,rowid DESC LIMIT 64) r
+        LEFT JOIN pa_input p ON r.account=p.account AND r.id=p.source
+        WHERE trim(r.text,?)=? ORDER BY r.created_at DESC,r.ordinal DESC LIMIT 1""",
+        (account, cid, " \r\n\t\u3000", query.strip())).fetchone()
+    if (not row or not row["trusted"] or row["text"].strip() != query.strip()
+            or not timedelta() <= instant(now) - instant(row["created_at"]) < timedelta(minutes=5)
+            or forbidden(db, account, cid, row["id"], row["text"])):
+        return []
+    missing = [{"状态": "尚未核实，不能确认已设置，请查看事项"}]
+    if row["done"] != 1:
+        return missing
+    result = []
+    for entry in db.execute("""SELECT i.body FROM pa_item_edges e JOIN pa_items i USING(account,id)
+            WHERE e.account=? AND e.source=? ORDER BY i.rowid LIMIT 4""", (account, row["id"])):
+        item = json.loads(entry[0])
+        if _expired(item, instant(now)):
+            continue
+        status = item["status"]
+        confirmed = status in LIVE and item["remind_at"]
+        state = {"paused": "已暂停", "stopped": "已停止", "cancelled": "已取消",
+                 "completed": "已完成", "rejected": "已拒绝"}.get(status)
+        result.append({"状态": "已设置站内提醒" if confirmed else state or item["reason"][:75],
+                       "提醒": item["remind_at"] if confirmed else None, "期限": item["due_at"]})
+    return result or missing
+
+
+def forget(db, account, source_id, now=None):
     db.execute("INSERT OR IGNORE INTO pa_item_seen VALUES(?,?)", (account, source_id))
     ids = db.execute("SELECT id FROM pa_item_edges WHERE account=? AND source=?",
                      (account, source_id)).fetchall()
@@ -143,8 +189,10 @@ def forget(db, account, source_id):
         db.execute("DELETE FROM pa_retry WHERE account=? AND id=?", (account, row[0]))
         db.execute("DELETE FROM pa_item_prompt WHERE account=? AND id=?", (account, row[0]))
         db.execute("DELETE FROM pa_item_edges WHERE account=? AND id=?", (account, row[0]))
-    for table in ("pa_item_busy", "pa_item_decline", "pa_item_clue"):
+    for table in ("pa_item_busy", "pa_item_decline", "pa_item_clue", "pa_item_signal"):
         db.execute(f"DELETE FROM {table} WHERE account=? AND source=?", (account, source_id))
+    if availability.forget(db, account, source_id) or ids:
+        _replan(db, account, instant(now or datetime.now().astimezone()))
     return [row[0] for row in ids]
 
 
@@ -203,11 +251,37 @@ def _project(text):
 
 
 def _people(text):
+    agreement = AGREED.search(text)
+    if agreement:
+        return "我", agreement[1]
     other = re.search(r"^([\w]{1,8}?)(?:答应|承诺)", text)
     if other and other[1] != "我":
         return other[1], "我"
     recipient = re.search(r"(?:我答应|我承诺给|交给|发给)([^，。 、]{1,6}?)(?=在|周|明天|今天|后天|交|给|发|准备|提交|把|$|，)", text)
     return "我", recipient[1] if recipient else ""
+
+
+def _finished(item, text):
+    """Require evidence about this deliverable and, for receipts, its recipient."""
+    labels = {s.rstrip("表单") for s in re.findall(DELIVERABLE, item["title"])}
+    named = {s.rstrip("表单") for s in re.findall(DELIVERABLE, text)}
+    if labels and named and labels.isdisjoint(named):
+        return False
+    if labels and not named and not re.fullmatch(
+            r"(?:这件事|这项任务|这个)?已经?(?:完成|交给对方|发给对方)了?[。！]?", text):
+        return False
+    if item["project"] and item["project"] not in text and _project(text):
+        return False
+    recipient = item["recipient"]
+    if FINISH.search(text):
+        addressed = re.search(r"(?:发给|交给)([^，。了\s]{1,8})", text)
+        return not (recipient and addressed and recipient not in addressed[1]
+                    and addressed[1] not in ("他", "她", "对方"))
+    if not RECEIVED.search(text) or not recipient or recipient == "我" or not labels.intersection(named):
+        return False
+    if not re.search(re.escape(recipient) + r"(?:那边)?(?:[，, ]?)(?:已经?|确认|确实)?收到", text):
+        return False
+    return not item["project"] or item["project"] in text
 
 
 def _new(account, cid, source, now, title, index=0):
@@ -219,14 +293,30 @@ def _new(account, cid, source, now, title, index=0):
                 prepare=False, urgent=False, recurring=False, autonomous=False, domain="work")
 
 
-def _plan(db, account, item, now):
-    if not item["due_at"] or "follow" not in item["scope"]:
+def _replan(db, account, now, current=None):
+    """Busy data affects only suggestions, never the grant or the delivery deadline."""
+    if current and not current["revision"] and "follow" not in current["scope"]:
         return
-    busy = db.execute("SELECT source,day FROM pa_item_busy WHERE account=? AND day BETWEEN ? AND ?",
-                      (account, now.date().isoformat(), instant(item["due_at"]).date().isoformat())).fetchall()
-    item["plan"] = planning.plan(item, {r[1] for r in busy}, now)
-    db.executemany("INSERT OR IGNORE INTO pa_item_edges VALUES(?,?,?)",
-                   [(account, r[0], item["id"]) for r in busy])
+    rows = [r for r in listing(db, account, now) if not current or r["id"] != current["id"]]
+    if current:
+        rows.append(current)
+    active = [r for r in rows if r["status"] in LIVE and r["due_at"] and "follow" in r["scope"]]
+    if current and current not in active and current["plan"]:
+        current.update(plan=[], plan_start=None, plan_end=None)
+    if not active:
+        return
+    for row, plan, (start, end) in planning.proposals(active, availability.occupied(db, account, now), now):
+        original = row.get("remind_at")
+        if (row["autonomous"] and row.get("blocker") and original and not row.get("last_notice_at")
+                and "remind" not in row["scope"] and not row["lead"]):
+            early = start and not row["material"] and instant(start) > now
+            row.update(remind_at=start if early else row["due_at"], preparation_alert=bool(early))
+        if (row["plan"] == plan and row.get("plan_start") == start and row.get("plan_end") == end
+                and original == row.get("remind_at")):
+            continue
+        row.update(plan=plan, plan_start=start, plan_end=end)
+        if row is not current:
+            _save(db, account, row, now, "已按已知空档更新准备建议")
 
 
 def _guard_time(item, rules, now):
@@ -305,7 +395,6 @@ def _reschedule(db, account, item, text, source_id, now):
         _guard_time(item, _policy(db, account), now)
         if item["status"] not in LIVE:
             return _reason(item)
-        _plan(db, account, item, now)
         _prepare(item, source_id, now)
     return "用户更正期限，原提醒已失效"
 
@@ -359,6 +448,72 @@ def _suggest(db, account, cid, source, text, now, rules):
                    [(account, ref, item["id"]) for ref in refs])
 
 
+def _opportunity(db, account, cid, source, text, now, rows):
+    rules = _policy(db, account)
+    change = opportunities.observe(db, account, source, text, now, rows, rules)
+    if not change:
+        return
+    if "close" in change:
+        for row in change["close"]:
+            row.update(status="stopped", scope=[], remind_at=None)
+            _save(db, account, row, now, "准备条件已变化，撤回建议", source)
+        return
+    if opportunities.suppressed(listing(db, account, now), change, now):
+        return
+    item = _new(account, cid, source, now, change["title"], "opportunity")
+    item.update(change)
+    _save(db, account, item, now, f"{item['gap']}。需要整理内部清单吗？不会发送或预订。", source)
+    db.executemany("INSERT OR IGNORE INTO pa_item_edges VALUES(?,?,?)",
+                   [(account, ref, item["id"]) for ref in item["sources"]])
+
+
+def _meeting_request(db, account, cid, source, text, now):
+    parts = meetings.parse(text, now)
+    for index, part in enumerate(parts):
+        item = _new(account, cid, source, now, part["title"][:180], index)
+        item.update(part, project=_project(text))
+        item["request_key"] = _key(account, cid, text)
+        item.update(status="active" if item["remind_at"] else "needs_time", scope=["remind"],
+                    timezone=str(zone_for(text)) if part["meeting"]["start"] else "待确认")
+        _guard_time(item, _policy(db, account), now)
+        reason = _reason(item)
+        if item["status"] == "needs_time" and part["meeting"]["phase"] == "after":
+            reason = "请补充会议结束时间和会后提醒间隔"
+        _save(db, account, item, now, reason, source)
+    return bool(parts)
+
+
+def _meeting_update(db, account, cid, source, text, now, rows):
+    named = _project(re.sub(r"^(?:请|帮我)?(?:取消|把|将)", "", text))
+    update = meetings.update(text, now, rows, cid, named)
+    if not update:
+        return False
+    targets, span = update
+    original = targets[0]["source_id"]
+    db.execute("DELETE FROM pa_item_window WHERE account=? AND source=?", (account, original))
+    if span:
+        availability.link(db, account, original, (source,))
+        db.execute("INSERT INTO pa_item_window VALUES(?,?,?,?)",
+                   (account, original, span[0].timestamp(), (span[1] or span[0] + timedelta(hours=1)).timestamp()))
+    else:
+        db.execute("DELETE FROM pa_window_origin WHERE account=? AND block=?", (account, original))
+    _replan(db, account, now)
+    for item in targets:
+        if not span:
+            reason = _transition(item, "cancel", {}, now)
+        else:
+            _discard_exception(item)
+            meetings.move(item, *span)
+            if item["status"] == "paused":
+                item.update(paused_at=item["remind_at"], remind_at=None)
+            else:
+                item["status"] = "active" if item["remind_at"] else "needs_time"
+                _guard_time(item, _policy(db, account), now)
+            reason = "已按新会议时间调整" if item["status"] in LIVE else _reason(item)
+        _save(db, account, item, now, reason, source)
+    return True
+
+
 def _create(db, account, cid, source, text, now):
     rules = _policy(db, account)
     if re.search(r"(?:帮我|请|替我)(?:持续)?(?:关注|跟进|比较|对比).{0,8}(?:换机|电脑|笔记本)", text):
@@ -378,15 +533,17 @@ def _create(db, account, cid, source, text, now):
                         expires_at=iso(wall(now + timedelta(days=7-now.weekday()), 0, 0)))
             _save(db, account, item, now, "仅限本周工作日的学习规划", source)
         return
-    promise = bool(re.search(r"答应|承诺|我负责|我要交|我会交", text))
-    reminder = bool(re.search(r"提醒(?:我|一下|下|$|[，。 ！])|(?:帮我|请你)提醒|到时叫我", text))
+    promise = bool(PROMISE.search(text) or AGREED.search(text))
+    reminder = reminder_intent.requested(text)
     follow = bool(re.search(r"帮我跟进|请跟进|替我跟进|帮我盯|帮忙跟进", text))
-    waiting = bool(re.search("没.*问我|未.*问我", text))
+    waiting = bool(WAITING.search(text))
     prepare = bool(re.search(r"(?:^|帮我|请|替我|先|请你)(?:整理|准备|拟|写).{0,8}(?:草稿|初稿)|(?:帮我|先)准备.{0,8}汇报", text))
     goal = bool(re.search("每周.+复盘|学习目标.+周.+复盘", text)
                 and re.search("提醒|帮我|约定|请你|替我", text))
     if not (promise or reminder or follow or waiting or prepare or goal):
         _suggest(db, account, cid, source, text, now, rules)
+        return
+    if reminder and _meeting_request(db, account, cid, source, text, now):
         return
     owner, recipient = _people(text)
     project = _project(text)
@@ -397,6 +554,8 @@ def _create(db, account, cid, source, text, now):
         due = trigger = day = lead = None
         zone = "待确认"
     primary = re.split("[，。；！]", text)[0]
+    if promise and not re.search(DELIVERABLE, primary):
+        primary = next((part for part in re.split("[，。；！]", text) if re.search(DELIVERABLE, part)), primary)
     if "提醒我" in text and text.split("提醒我", 1)[1].strip(" ，。"):
         primary = text.split("提醒我", 1)[1].strip(" ，。")
     names = re.findall(DELIVERABLE, primary)
@@ -405,18 +564,26 @@ def _create(db, account, cid, source, text, now):
     titles = [project + label for label in names] if names and (promise or lead) else [primary or "约定提醒"]
     for index, title in enumerate(dict.fromkeys(titles)):
         item = _new(account, cid, source, now, title[:180], index)
+        if reminder:
+            item["request_key"] = _key(account, cid, text)
         item.update(project=project, owner=owner, recipient=recipient, due_at=iso(due), lead=lead,
-                    day=iso(day), prepare=prepare, timezone=zone, recurring=goal or (reminder and "每周" in text),
+                    hours=planning.effort(text), priority=bool(re.search("高优先级|优先处理|优先准备", text)),
+                    day=iso(day), prepare=prepare, timezone=zone, cadence=cadence(text),
+                    recurring=goal or (reminder and bool(cadence(text))),
                     domain="life" if re.search("学习|睡觉|喝水|生活|关灯|运动|吃饭", text) else "work",
                     urgent=bool(re.search("允许突破静默|静默.*也提醒|允许夜间|静默例外", text)))
+        if reminder and lead and due and not (promise or follow or item["recurring"]):
+            meeting = meetings.before(text, now, due)
+            if meeting:
+                item["meeting"] = meeting
         if goal:
             item.update(kind="goal")
             months = re.search("(" + NUMBER + ")个月", text)
             if months:
                 item["expires_at"] = iso(add_months(now, number(months[1])))
         if waiting:
-            item.update(kind="wait")
-            if "后天" in text:
+            item.update(kind="wait", expected=list(dict.fromkeys(re.findall(DELIVERABLE, text))))
+            if not trigger and "后天" in text and "问我" in text:
                 trigger = wall(now + timedelta(days=2), now.hour, now.minute)
             item["scope"].append("ask_once")
         if reminder or goal:
@@ -426,6 +593,7 @@ def _create(db, account, cid, source, text, now):
         if prepare:
             item["scope"].append("draft")
             item["gap"] = "缺少报价" if "报价" in text else "缺少明细与确认数据"
+            item["blocker"] = bool(re.search(r"缺少?报价|报价.{0,4}(?:没到|未到|待定)|还没收到报价", text))
             item["facts"] = [line.strip() for line in re.split("[，。；！\n]", text)
                              if re.fullmatch(r"[\w ]{1,22}(?:费|成本|单价|预算)[为共约 ]*\d+(?:\.\d+)?元", line.strip())]
             _prepare(item, source, now)
@@ -438,7 +606,7 @@ def _create(db, account, cid, source, text, now):
             elif follow and due:
                 item.update(remind_at=iso(due), autonomous=True)
             _guard_time(item, rules, now)
-        _plan(db, account, item, now)
+        _replan(db, account, now, item)
         _save(db, account, item, now, _reason(item), source)
 
 
@@ -449,23 +617,27 @@ def _transition(item, action, payload, now):
     if action in ("stop", "complete", "reject", "cancel"):
         state = {"stop": "stopped", "complete": "completed", "reject": "rejected", "cancel": "cancelled"}[action]
         _discard_exception(item)
-        item.update(status=state, remind_at=None, scope=[])
+        item.update(status=state, remind_at=None, scope=[], plan=[], plan_start=None, plan_end=None)
         return {"stop": "用户已停止跟进", "complete": "用户自述已交付", "reject": "用户已拒绝", "cancel": "用户已取消"}[action]
     if action == "pause" and status in LIVE:
-        item.update(previous=status, status="paused", paused_at=item["remind_at"], remind_at=None)
+        item.update(previous=status, status="paused", paused_at=item["remind_at"], remind_at=None,
+                    plan=[], plan_start=None, plan_end=None)
         return "已暂停"
     if action == "resume" and status == "paused":
         target = item["paused_at"]
         if target and instant(target) <= now:
             item["urgent"] = False
             anchor = item.get("weekly_anchor", target)
-            target = iso(next_week(instant(anchor), now, item["timezone"])) if item["recurring"] else None
+            target = iso(next_occurrence(instant(anchor), now, item["timezone"], item.get("cadence"))) if item["recurring"] else None
         item.update(status=item["previous"], remind_at=target)
         return "已恢复，跳过暂停期间的提醒"
     if action == "snooze" and status in LIVE and set(item["scope"]) & {"remind", "follow", "ask_once"}:
         return _delay(item, payload.get("minutes"), now)
     if action == "accept" and status == "pending":
-        if item.get("topic") == "computer":
+        if item.get("topic", "").startswith("prepare:"):
+            item.update(scope=["draft"], prepare=True, checklist=opportunities.checklist(item))
+            _prepare(item, item["source_id"], now)
+        elif item.get("topic") == "computer":
             item["scope"] = ["compare"]
         elif item.get("topic") == "work_budget":
             item.update(scope=["draft"], prepare=True, gap="请补充预算明细和待确认的报价")
@@ -503,7 +675,8 @@ def command(db, account, action, target_id, payload, now):
         for title in titles[1:]:
             child = copy.deepcopy(item)
             child.update(id=_key(target_id, item["revision"], title)[:32], title=title, revision=0,
-                         status="pending", scope=[], remind_at=None, prepare=False, artifacts=[], draft="")
+                         status="pending", scope=[], remind_at=None, prepare=False, artifacts=[], draft="",
+                         plan=[], plan_start=None, plan_end=None)
             _save(db, account, child, now, "拆分，未另行授权")
             db.execute("INSERT OR IGNORE INTO pa_item_edges SELECT account,source,? FROM pa_item_edges WHERE account=? AND id=?",
                        (child["id"], account, target_id))
@@ -514,6 +687,7 @@ def command(db, account, action, target_id, payload, now):
             _guard_time(item, _policy(db, account), now)
             if item["status"] == "pending":
                 reason = _reason(item)
+    _replan(db, account, now, item)
     return _save(db, account, item, now, reason)
 
 
@@ -521,7 +695,7 @@ def _control(db, account, rows, cid, text, now, action, source=None):
     """Resolve one named control. Ambiguous stops only suspend possible matches."""
     name = reminder_intent.subject(text)
     matches = [r for r in rows if len(r["title"].strip("。！ ")) >= 2
-               and r["title"].strip("。！ ") in name]
+               and (r["title"].strip("。！ ") in name or (name and reminder_intent.subject(r["title"]) == name))]
     if len(matches)>1:
         exact = [r for r in matches if r["title"].strip("。！ ") == name]
         if exact:
@@ -547,6 +721,8 @@ def _control(db, account, rows, cid, text, now, action, source=None):
             reason = "需澄清停止范围，已暂缓提醒"
         _save(db, account, item, now, reason, source)
         changed.append(item["id"])
+    if changed:
+        _replan(db, account, now)
     return changed
 
 
@@ -561,13 +737,15 @@ def ingest(db, account, cid, source_id, role, text, at):
                          (account, cid, now.timestamp() - 900, now.timestamp())).fetchall()
     db.execute("DELETE FROM pa_item_prompt WHERE account=? AND cid=?", (account, cid))
     action = reminder_intent.control(text)
-    if action == "ignore":
+    if action == "ignore" or agenda.requested(text):
         return
-    deadline = re.search("截止|期限", text) and not re.search(r"答应|承诺|提醒我|帮我跟进|我负责", text)
+    deadline = re.search("截止|期限", text) and not (PROMISE.search(text) or AGREED.search(text)
+                or reminder_intent.requested(text) or "帮我跟进" in text)
     change = CHANGE.search(text) or deadline
-    if not (prompts or action or change or FINISH.search(text) or re.search(
+    if not (prompts or action or change or FINISH.search(text) or RECEIVED.search(text) or AGREED.search(text) or re.search(
+            r"项目|机票|车票|酒店|住宿|开会|有会|培训|面试|答辩|"
             r"答应|承诺|负责|我要交|我会交|提醒|跟进|关注|比较|对比|帮我盯|叫我|问我|草稿|初稿|准备|复盘|学习|"
-            r"暂停|恢复|取消|里程碑|晚.{1,5}小时|延后|推迟|出差|全天|报价|点|[:：]\d|时|换机|电脑|项目.{0,8}预算", text)):
+            r"暂停|恢复|取消|里程碑|晚.{1,5}小时|延后|推迟|出差|全天|没空|报价|点|[:：]\d|时|换机|电脑|项目.{0,8}预算|通知我|别让我忘", text)):
         return
     db.execute("INSERT OR IGNORE INTO pa_item_origin VALUES(?,?,?)", (account, cid, source_id))
     rows = [row for row in listing(db, account, now) if row["status"] not in FINAL
@@ -582,27 +760,43 @@ def ingest(db, account, cid, source_id, role, text, at):
             for item in rows:
                 if (item["id"] == prompts[0][0] and item["revision"] == prompts[0][1]
                         and item["status"] == "pending" and not item.get("exception_at")):
-                    _save(db, account, item, now, _transition(item, "accept", {}, now), source_id)
+                    reason = _transition(item, "accept", {}, now)
+                    _replan(db, account, now, item)
+                    _save(db, account, item, now, reason, source_id)
         return
-    busy = planning.busy_days(text, now)
-    if busy:
-        db.executemany("INSERT OR IGNORE INTO pa_item_busy VALUES(?,?,?)",
-                       [(account, source_id, day) for day in busy])
-        for item in rows:
-            if item["status"] in LIVE and item["plan"]:
-                _plan(db, account, item, now)
-                _save(db, account, item, now, "已按已知冲突重新倒排", source_id)
-        if not re.search("提醒我|帮我跟进", text):
+    if _meeting_update(db, account, cid, source_id, text, now, rows):
+        return
+    requested = reminder_intent.requested(text)
+    if requested and not change:
+        # A double submit may use a different request ID. It never grants a second alert.
+        request_key = _key(account, cid, text)
+        prior = [r for r in rows if r.get("request_key") == request_key
+                 and r["status"] in LIVE and r["remind_at"]
+                 and timedelta() <= now - instant(r["created_at"]) <= timedelta(minutes=2)]
+        if prior:
+            db.executemany("INSERT OR IGNORE INTO pa_item_edges VALUES(?,?,?)",
+                           [(account, source_id, r["id"]) for r in prior])
+            return
+        if meetings.block(db, account, source_id, text, now):
+            _replan(db, account, now)
+    elif not (requested or re.search(r"帮我跟进|答应|承诺|问我", text)):
+        _opportunity(db, account, cid, source_id, text, now, rows)
+        protected = {r["source_id"] for r in rows if r.get("meeting")}
+        if availability.observe(db, account, source_id, text, now, protected):
+            _replan(db, account, now)
             return
     matches = _match(rows, cid, text)
-    if NEGATIVE.search(text) and not re.search("还没.*问我", text):
+    if NEGATIVE.search(text) and not WAITING.search(text):
         return
     if len(matches) == 1:
         item = matches[0]
         reason = None
         late = re.fullmatch(r"(?:[^，。！？\n]{1,80}的提醒)?(?:晚|延后|推迟)(" + NUMBER + r")(小时|分钟)[吧。]?", text)
         correction = re.search(r"负责人(?:改为|是|改成|更正为)([\w]{1,16})", text)
-        if FINISH.search(text):
+        if (item["kind"] == "wait" and RECEIVED.search(text)
+                and any(label in text for label in item.get("expected", []))):
+            reason = _transition(item, "complete", {}, now)
+        elif _finished(item, text):
             reason = _transition(item, "complete", {}, now)
         elif item["kind"] == "goal" and re.search("完成|达成", text) and "里程碑" in text:
             item["progress"] += 1
@@ -619,7 +813,7 @@ def ingest(db, account, cid, source_id, role, text, at):
             _guard_time(item, _policy(db, account), now)
             if item["status"] == "pending":
                 reason = _reason(item)
-        elif change:
+        elif change and not (item.get("meeting") and meetings.is_edit(text)):
             try:
                 reason = _reschedule(db, account, item, text, source_id, now)
             except (ValueError, OverflowError):
@@ -643,6 +837,7 @@ def ingest(db, account, cid, source_id, role, text, at):
             elif item["prepare"] and _prepare(item, source_id, now, text[:300]):
                 reason = "已补充报价并更新内部草稿"
         if reason:
+            _replan(db, account, now, item)
             _save(db, account, item, now, reason, source_id)
             return
     if not change and not FINISH.search(text):
@@ -651,6 +846,8 @@ def ingest(db, account, cid, source_id, role, text, at):
 
 def _message(item, delayed):
     parts = ["延迟提醒" if delayed else "提醒", item["title"]]
+    if item.get("preparation_alert"):
+        parts.append("已到建议的准备时间，请先核对缺少的材料")
     if item["kind"] == "wait":
         parts.append("尚未看到相关记录，请确认是否已收到？")
     if item["due_at"]:
@@ -751,7 +948,14 @@ def tick(db, account, now, blocked_cids=()):
         if item["recurring"]:
             try:
                 anchor = instant(item.get("weekly_anchor", iso(when)))
-                following = next_week(anchor, now, item["timezone"])
+                following = next_occurrence(anchor, now, item["timezone"], item.get("cadence"))
+                if item["due_at"] and item["lead"]:
+                    zone = zone_for(item["timezone"])
+                    previous = instant(item["due_at"]).astimezone(zone)
+                    days = (following.date() - anchor.astimezone(zone).date()).days
+                    due = wall(previous + timedelta(days=days), previous.hour, previous.minute)
+                    following = shifted(due, item["lead"])
+                    item.update(due_at=iso(due), day=iso(due))
                 if not _expired(item, following):
                     item["remind_at"] = iso(following)
                     _guard_time(item, rules, now)

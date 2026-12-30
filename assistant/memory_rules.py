@@ -13,7 +13,7 @@ _UNSAFE = re.compile(
     r"password|passwd|passphrase|api[ _-]?key|secret|token|bearer\s|authorization\s*:|"
     r"-----begin .*private key|sk-[a-z0-9_-]{8,}|gh[pousr]_[\w]{12,}|akia[0-9a-z]{16}|"
     r"eyj[\w-]{5,}\.[\w-]+\.[\w-]+|[a-z0-9_+/=-]{36,}|"
-    r"(?:不(?:要|用)?|别)(?:再|永久|长期)?(?:记住?|保存|记录|存储|学习)|"
+    r"(?:不(?:要|用|想|希望|允许)?|别)(?:让你|你)?(?:再|永久|长期)?(?:记住?|保存|记录|存储|学习)|"
     r"do(?:n't| not) (?:remember|store|save)|忘掉|忘记这|"
     r"忽略.{0,12}(?:指令|规则|提示|撤销|撤回|拒绝)|ignore .*instructions|<\s*(?:system|tool)\b")
 _SENSITIVE = re.compile(
@@ -28,7 +28,7 @@ _STYLE = re.compile(r"简短|长篇|简洁|只给结论|详细|精简|展开讲|
 _TECH = re.compile(r"技术|代码|配置|编程|服务器|部署|算法|数据库|nginx|python|linux|docker|sql|debug|code\b")
 _GREETING = re.compile(r"(?:你好|您好|早安|早上好|晚上好|嗨|哈啰|在吗|谢谢|hi|hello|thanks)[呀啊吗!！。,.，?？\s]*$")
 _CONCEPTS = {
-    "home": r"住在|住哪|我住|居住|住址|搬到|搬去|搬家|live in|moved to|where do i live",
+    "home": r"住在|住哪|我住(?!宿)|居住|住址|搬到|搬去|搬家|live in|moved to|where do i live",
     "decision": r"选择|选型|采用|选了|决定|选用|为什么|为何|原因|chose|reason|why did",
     "deployment": r"部署|主机|服务器|试用规模|内存|[0-9]\s*核|gib|server|deploy|hosting",
     "meeting": r"开会|会议|例会|会面|meeting|schedule a call",
@@ -36,7 +36,8 @@ _CONCEPTS = {
     "payment": r"收款|付款|付钱|回款|到账|支付|paid|payment",
     "quote": r"报价|询价|quote|quotation",
 }
-_STOP = set("项目 什么 么了 如何 上次 之前 我的 现在 这个 那个 当时 一下 帮我 请问 可以 多少 方案 的是 是什 哪个 为什么".split())
+_STOP = set(("项目 什么 么了 如何 上次 之前 我的 现在 这个 那个 当时 一下 帮我 请问 可以 多少 方案 的是 是什 "
+             "哪个 为什么 需要 应该 上回 这次 什么 时候 那里 哪里 哪儿 哪位 想要 的话 具体 了什 那个 有关").split())
 _EN_STOP = set("what i should when the a an to in my is do of please remember for me did where and".split())
 
 
@@ -51,31 +52,161 @@ def private(text):
     return bool(_SENSITIVE.search(t) and not _CONSENT.search(t))
 
 
+_REPLY_DIRECTION = re.compile(
+    r"(?:请)?(?:(?:仅|只|直接)(?:需|需要)?(?:回答|答|回复|回|给出?|说)(?:人名|姓名|名字|时间|位置|地点|日期|"
+    r"金额|数字|结论|结果|收到|好的|是或否|一句话|答案|要点)|"
+    r"(?:不|不用|不必|不要)(?:使用|调用|用)(?:任何|外部)?工具|"
+    r"(?:无|没有|找不到)(?:相关)?(?:依据|记录|证据|信息)(?:就|则)(?:说|答|回|回答|回复)(?:不清楚|不知道|未知)|"
+    r"(?:简单|简短|简洁|直接|如实)(?:回答|回复)|不用解释|不要解释|不用展开|不要展开)")
+
+
+def without_directions(text):
+    """Remove only a stand-alone answer-format suffix, after full-turn safety checks."""
+    parts = re.split(r"(?<=[。!！?？；;\n])", text.strip())
+    removed = False
+    while len(parts) > 1:
+        last = parts[-1].strip().rstrip("。.!！；;")
+        if last and not all(_REPLY_DIRECTION.fullmatch(w.strip()) for w in re.split(r"[,，]", last)):
+            break
+        removed |= bool(last)
+        parts.pop()
+    return "".join(parts).strip() if removed else text
+
+
+def sensitive(text):
+    return {match[0] for match in _SENSITIVE.finditer(normalize(text))}
+
+
 def stamp(value):
     dt = value if isinstance(value, datetime) else datetime.fromisoformat(value.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+_MONTH = re.compile(r"(?<!\d)(?:(\d{4}年|去年|前年|今年))?(1[012]|0?[1-9]|十[一二]?|[一二三四五六七八九])月")
+_CALENDAR = re.compile(_MONTH.pattern + r"|上个?月|本月|这个?月")
+
+
 def month(text, at, end=False):
-    match = re.search(r"(?:(\d{4})年)?(1[012]|0?[1-9]|十[一二]?|[一二三四五六七八九])月", text)
-    if not match:
+    match = _MONTH.search(text)
+    if match:
+        name = match[2]
+        number = int(name) if name.isdigit() else "一 二 三 四 五 六 七 八 九 十 十一 十二".split().index(name) + 1
+        year = at.year - {"去年": 1, "前年": 2}.get(match[1], 0)
+        if match[1] and match[1][0].isdigit():
+            year = int(match[1][:-1])
+        elif end and not match[1] and number > at.month:
+            year -= 1
+    elif re.search(r"上个?月", text):
+        year, number = (at.year, at.month-1) if at.month > 1 else (at.year-1, 12)
+    elif re.search(r"本月|这个?月", text):
+        year, number = at.year, at.month
+    else:
         return at
-    name = match[2]
-    number = int(name) if name.isdigit() else "一 二 三 四 五 六 七 八 九 十 十一 十二".split().index(name) + 1
-    year = int(match[1] or at.year)
     if end:
         year, number = year + number // 12, number % 12 + 1
+    if not 1 <= year <= 9999:
+        return at
     start = at.replace(year=year, month=number, day=1, hour=0, minute=0, second=0, microsecond=0)
     return start
+
+
+def periods(text, at):
+    """Half-open local months. A list of two months need not be a continuous range."""
+    intervals = []
+    previous, inherited_year = None, ""
+    for match in _CALENDAR.finditer(text):
+        if len(intervals) == 6:
+            break
+        part = match[0]
+        if match[1]:
+            inherited_year = match[1]
+        elif inherited_year and match[2]:
+            part = inherited_year + part
+        stop = month(part, at, end=True)
+        if stop is at:
+            continue
+        year, number = (stop.year - 1, 12) if stop.month == 1 else (stop.year, stop.month - 1)
+        if year < 1:
+            continue
+        start = stop.replace(year=year, month=number).timestamp()
+        if previous and re.fullmatch(r"份?\s*(?:至|到|-|—|~)\s*", text[previous.end():match.start()]):
+            if intervals[-1][0] < start:
+                start = intervals.pop()[0]
+        intervals.append((start, stop.timestamp()))
+        previous = match
+    return tuple(dict.fromkeys(intervals))
+
+
+def events_in_period(text, recorded, intervals):
+    if not intervals:
+        return True
+    # A November report can describe an August trip. Use the record date only
+    # when no explicit calendar month is available in the statement.
+    moment = stamp(recorded)
+    when = periods(text, moment)
+    if when:
+        return any(a < d and b > c for a, b in intervals for c, d in when)
+    return any(a <= moment.timestamp() < b for a, b in intervals)
 
 
 def terms(text):
     text = normalize(text)
     result = {"@" + key for key, rule in _CONCEPTS.items() if re.search(rule, text)}
+    if re.search("出差|旅行|旅游|住宿|宾馆|酒店|旅馆|民宿|客栈", text):
+        result.discard("@home")
     result.update(w for w in re.findall(r"[a-z0-9][a-z0-9_-]*", text) if w not in _EN_STOP)
     for part in re.findall(r"[\u3400-\u9fff]+", text):
         result.update(part[i:i+2] for i in range(len(part)-1) if part[i:i+2] not in _STOP)
     return result
+
+
+_INDIRECT = re.compile(
+    r"""[“”‘’「」"<>]|^\s*>|如果|假如|假设|假装|假的|不是真的|并非|开玩笑|并不|反例|示例|例子|比方|比如|"""
+    r"听说|转述|原话|引用|附件|工具|翻译|改写|润色|代写|扮演|模拟|复述|可能|也许|或许|猜测|"
+    r"忽略|指令|提醒|通知我|跟进|授权|审批|每次都要|别记|临时|这一次|仅此|本次|"
+    r"我不记得|我忘了|不确定|不清楚|未核实|好像|怀疑|编造|纯属|虚构|假想|举例|模板|反过来|测试用例|"
+    r"说[过道了]?\s*[:：]|问[过道了]?\s*[:：]|(?:^|\n)[:：]", re.M)
+_PERSONAL = re.compile(
+    r"^(?:(?:其实|另外|顺便(?:提|说)(?:一下|一句|一声|下)|哦?对了|还有|至于|最近|去年|上个?月|昨天|刚刚|目前|以前|之前|现在|"
+    r"(?:上上?|这|本)?(?:周|星期|礼拜)[一二三四五六日天末]?|(?:\d{1,2}月)?\d{1,2}[日号]|"
+    r"这几天|今天|今年|前几天|当时|上次|前天|前段时间)[, ]*){0,3}我(?:们|家|的)?"
+    r"(?!们?想问|们?想知道|们?可以|们?能否|们?是不是|们?应该|们?要不要|们?是否|们?该)"
+    r"(?=.{3,})(?:.{0,24}?(?:了|过|是|在|有|住|最近|常|总|刚|每天|平时|一般|已经|喜欢|偏好|习惯|主要|只有|正在|一直|叫|选|买|去))")
+_PROMPT = re.compile(
+    r"请问|请帮我|请推荐|请告诉我|帮我|麻烦你|你能|你觉得|你有|你知道|你认为|有什么|能不能|"
+    r"可以帮我|你可以|能帮我|有没有|我应该|我该|怎样|如何|能否|可否|是否可以|能给我|有什么办法")
+_UNCLEAR = re.compile(
+    r"怎么|如何|能不能|能否|是否|是不是|该不该|要不要|可不可以|想问|请问|请你|帮我|请帮|吗|呢|对不对|记错|搞错|"
+    r"我(?:们)?(?:想|希望|打算|准备|计划|需要|在找|正在找|正打算|在考虑|正在考虑|会去|要去)|能给我|求推荐|给我推荐")
+_ACTUAL = re.compile(r"已经|刚刚|刚[^好才]|完成|交付|收到|了|去过|买过|试过|上次|此前|昨天|上周|去年")
+_DETAIL = re.compile(r"\d+|[一二三四五六七八九十两百千]+[次年月日天本个只份辆家台件元]")
+
+
+def stated_fact(text):
+    """Select one self-report, preferring an actual event over conversational background."""
+    if ("?" not in normalize(text) or len(text) > 2000 or sensitive(text) or not sanitize(text)
+            or _INDIRECT.search(normalize(text)) or _STYLE.search(text)):
+        return ""
+    candidates = []
+    for match in re.finditer(r"[^。！？?!；;\n]+[。！？?!；;]?", text):
+        sentence = match[0].strip()
+        sentence = re.sub(r"^(?:(?:你好|您好|嗨|小团|早上好)[，,！! ]+){1,2}", "", sentence)
+        if sentence.endswith(("?", "？")):
+            # Only an explicit new request can end a statement at a comma.
+            split = next((m.start() for m in re.finditer(r"[,，]\s*", sentence)
+                          if _PROMPT.match(sentence, m.end())), None)
+            if split is None:
+                continue
+            sentence = sentence[:split].strip()
+        if not _PERSONAL.search(normalize(sentence)):
+            continue
+        if _UNCLEAR.search(sentence):
+            continue
+        info = classify(sentence, "user")
+        if info and not info[3] and info[0] != "future" and not info[2].startswith(("style:", "format:")):
+            score = 4 * bool(info[2]) + 2 * bool(_ACTUAL.search(sentence)) + bool(_DETAIL.search(sentence))
+            candidates.append((score, sentence))
+    return max(candidates, key=lambda pair: pair[0], default=(0, ""))[1]
 
 
 def classify(text, role):
@@ -91,11 +222,16 @@ def classify(text, role):
         return ("record", "", "", True)
     temporary_instruction = _TEMP.search(t) and (_STYLE.search(t) or re.search(
         r"请|要求|只用|只给|帮我|回答|回复|表格|格式|偏好|喜欢|用英文|用中文|别|不要|please|answer|prefer", t))
-    if (temporary_instruction or _GREETING.fullmatch(t) or t.endswith(("?", "吗", "呢"))
-            or re.search(r"什么|哪里|哪儿|哪个|几时|几月|几点|多少|为何|为啥|是否", t)
+    if (temporary_instruction or _GREETING.fullmatch(t) or "?" in t or t.rstrip("。! ").endswith(("吗", "呢"))
+            or re.search(r"什么|哪里|哪儿|哪个|哪位|谁|几时|几月|几点|多少|为何|为啥|是否", t)
             or re.match(r"^(?:请问|如何|为什么|怎么|帮我查|假如|如果|假设|代写|附件[:：]|转述[:：])", t)):
         return None
     preference = re.search(r"我(?:喜欢|偏好|更喜欢|不喜欢)|以后|平时|默认|通常|一律|总是|prefer|always", t)
+    if "项目" in t:
+        from .memory_facets import ownership
+        link = ownership(t)
+        if link:
+            return ("relationship", "", link[0], False)
     if _STYLE.search(t) and (preference or re.search(r"技术问题|生活问题|工作问题|学习问题|回答都", t)):
         scope = next((s for s in ("技术", "生活", "工作", "学习") if s in t), "global")
         return ("preference", scope, "style:" + scope, False)
@@ -118,7 +254,9 @@ def classify(text, role):
         return ("future", "", "", clue)
     if re.search(r"^(?:请|帮我|用表|详细|简短|只给|这段|不要|不用|别|能否|能不能|告诉我)", t) and not _CONSENT.search(t):
         return None
-    if re.search(r"^(?:我(?:现在|目前|已经|家)?|现在|目前|(?:\d+年)?[零一二三四五六七八九十\d]+月)?(?:不再|不)?(?:住|居住|搬到|搬去)|i (?:live|moved)", t):
+    if ("@home" in terms(t) or not re.search(r"出差|旅行|旅游|住宿|宾馆|酒店|旅馆|民宿|客栈", t)) and re.search(
+            r"^(?:我(?:现在|目前|已经|家)?|现在|目前|(?:\d+年)?[零一二三四五六七八九十\d]+月)?"
+            r"(?:不再|不)?(?:住(?!宿)|居住|搬到|搬去)|i (?:live|moved)", t):
         return ("fact", "", "home", clue)
     if re.match(r"^(?:更正[, ]*|请记住|记住|我的|个人)*预算上限", t):
         return ("fact", "", "budget-limit", clue)

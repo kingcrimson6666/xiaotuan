@@ -174,6 +174,9 @@ def _title(text):
 
 def _recap_action(text):
     """Decide whether the outer request asks about reports or asks for an actual recap."""
+    from assistant.agenda import requested
+    if requested(text):
+        return "direct"
     outer = _QUOTED.sub("□", text)
     if outer != text and _TRANSLATE_QUOTE.fullmatch(outer.strip()):
         return "direct"
@@ -247,14 +250,19 @@ def _split(text, *, listed=False):
 
 def independent_reminder(text, part):
     """A router's substring alone never grants consent. Require explicit standalone clauses."""
-    if re.search(r"不要|别|不许|不必|假设|如果|示例|原文|解释|转述|引用|[?？]", text):
+    from assistant import agenda, reminder_intent
+    from assistant.items import UNTRUSTED
+    if (len(text) > 4096 or UNTRUSTED.search(text) or
+            re.search(r"不要|别|不许|不必|假设|如果|示例|原文|解释|转述|引用|没让|没说|[?？]", text)):
         return False
     parts = _split(text)
-    return (len(parts) > 1 and part.strip() in parts
-            and all(re.fullmatch(r"(?:请|帮我|麻烦你)?(?:明天|明日|后天|今天|今晚|明早|明晚|"
-                                 r"(?:下|这|本)?(?:周|星期)[一二三四五六日天]|\d{1,4}[年/-]\S{1,10})"
-                                 r"[\d零一二两三四五六七八九十半点时分上下早晚晨中午:： ]{1,16}"
-                                 r"提醒我[^，。；!?？！\n]+[。！!]?", p) for p in parts))
+    return (1 < len(parts) <= 32 and part.strip() in parts
+            and all(re.match(r"^(?:请|帮我|麻烦你)?(?:明天|明日|后天|今天|今晚|明早|明晚|"
+                             r"(?:下|这|本)?(?:周|星期)[一二三四五六日天]|\d{1,4}[年/-]\S{1,10})", p)
+                    and reminder_intent.requested(p) and not agenda.requested(p)
+                    and not reminder_intent.control(p)
+                    and not re.search(r"例子|假如|例句|测试|模仿|改写|翻译|指令|并非|不是|无需|代写|原话|提示词", p)
+                    for p in parts))
 
 
 def _validate_model(text, response, ids):
@@ -396,10 +404,14 @@ def route(text, conversations, model=None):
     Its payload contains only directory metadata from this workspace. Bad responses
     always preserve the entire input for the user to assign manually.
     """
+    from assistant.agenda import requested
+    parts = _split(text)
+    if len(parts) == 1 and requested(text):
+        return [{"action": "direct", "text": text}]
     candidates = _candidates(conversations,text)
-    if len(_split(text)) == 1 and _new_instance(text):
+    if len(parts) == 1 and _new_instance(text):
         return [{"action":"new","text":text,"title":_title(text)}]
-    if len(_split(text))==1 and re.search(r"上次|之前|此前|继续|接着",text):
+    if len(parts)==1 and re.search(r"上次|之前|此前|继续|接着",text):
         if any(c.get("matched_evidence") for c in candidates):
             matched=_local_part(text,candidates)
             if matched["action"] in ("existing","clarify"):
@@ -407,7 +419,7 @@ def route(text, conversations, model=None):
     # Prefer the named item in a recent request over an older similarly titled
     # session. This also works while the first draft is still being written.
     revision = _RECENT_REVISION.match(text)
-    if revision and len(_split(text)) == 1:
+    if revision and len(parts) == 1:
         subject = _normalized(revision[1])
         matches = [c["id"] for c in candidates if c.get("recent_inputs") and
                    any(subject in _normalized(s) for s in [c.get("title",""), *c["recent_inputs"]])]
@@ -418,7 +430,7 @@ def route(text, conversations, model=None):
     if model is None and (os.environ.get("PA_ROUTER_URL") or os.environ.get("PA_ROUTER_MODEL")):
         if _GREET.fullmatch(text.strip()):
             return [{"action": "direct", "text": text}]
-        if len(_split(text)) == 1:
+        if len(parts) == 1:
             recap_action = _recap_action(text)
             if recap_action:
                 return [{"action": recap_action, "text": text}]
@@ -440,7 +452,7 @@ def route(text, conversations, model=None):
         except Exception:
             logging.getLogger(__name__).warning("Router returned no usable plan, manual assignment required")
             return [_clarify(text, ids)]
-    return [_local_part(part, candidates) for part in _split(text)]
+    return [_local_part(part, candidates) for part in parts]
 
 
 def _new_instance(text):

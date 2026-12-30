@@ -100,3 +100,11 @@ MvpProfile/
 MvpCheckProfile/
 MvpHome/
 MvpCheckHome/
+# Optional local recall models and external evaluation corpora
+*.onnx
+*.onnx.data
+sentence.bin
+words-v1.sqlite*
+*.whl
+longmemeval*.json
+longmemeval*.jsonl

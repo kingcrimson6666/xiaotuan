@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from contextlib import closing
 from datetime import datetime, timezone
 from . import memory, items, briefs, usage, provenance
@@ -28,6 +29,7 @@ class Assistant:
         self.store = store
         self.accounts = frozenset(accounts)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self._available = threading.Event()
         with store.tx(True) as db:
             memory.initialize(db)
             for statement in (SCHEMA + provenance.SCHEMA).split(";"):
@@ -37,6 +39,7 @@ class Assistant:
             usage.initialize(db)
             for account in self.accounts:
                 self._remove(db, account, provenance.quarantine_legacy(db, account))
+                memory.upgrade(db, account)
                 db.execute("""INSERT OR IGNORE INTO pa_input(account,source,trusted)
                     SELECT account,id,0 FROM records WHERE account=? AND evidence=1
                     AND role IN ('assistant','user') AND kind IN ('message','history')
@@ -52,6 +55,8 @@ class Assistant:
             db.execute("""INSERT INTO pa_input(account,source,trusted) VALUES(?,?,?)
                 ON CONFLICT(account,source) DO UPDATE SET trusted=1,done=0
                 WHERE excluded.trusted=1 AND pa_input.trusted=0""",(account,sid,int(trusted)))
+            if trusted:
+                self._available.set()
 
     def native_history(self, db, account, cid, submission, sid, role):
         if account not in self.accounts:
@@ -117,7 +122,7 @@ class Assistant:
 
     def _remove(self,db,a,sids):
         for sid in provenance.revoke(db,a,sids):
-            for item_id in items.forget(db,a,sid):
+            for item_id in items.forget(db,a,sid,self.clock()):
                 db.execute("""UPDATE records SET text='关联资料已移除' WHERE account=? AND id IN
                     (SELECT sid FROM pa_delivery WHERE account=? AND item=?)""",(a,a,item_id))
                 db.execute("DELETE FROM pa_delivery WHERE account=? AND item=?",(a,item_id))
@@ -235,12 +240,13 @@ class Assistant:
 
     def run(self,closing):
         while not closing.is_set():
+            self._available.clear()
             try:
                 if self.tick():
                     continue
             except Exception:
                 logging.getLogger(__name__).exception("Assistant scheduler error")
-            closing.wait(1)
+            self._available.wait(1)
 
     def state(self,account):
         self._guard(account)

@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 from datetime import timedelta
 
-from . import items, memory
+from . import agenda, items, memory
 from .memory_rules import sanitize
 from .scheduling import instant
 
@@ -111,7 +111,22 @@ def generate(db, account, period, now):
         entry = sections[section].setdefault(text, [])
         entry.extend(source for source in sources if source and source not in entry)
 
-    for item in items.listing(db, account, now):
+    rows = items.listing(db, account, now)
+    featured = set()
+    if period in ("day", "evening"):
+        morning = period == "day"
+        lower, upper = (now, start + timedelta(days=1)) if morning else (
+            start + timedelta(days=1), start + timedelta(days=2))
+        for _, _, title, times, item in agenda.combined(db, account, rows, lower, upper, now):
+            refs = item.get("sources") or [item["source_id"]]
+            if NOISE.search(title) or not all(map(visible, refs)):
+                continue
+            add("今天接下来" if morning else "明天的安排", times + " · " + title, refs)
+            featured.add(item["id"])
+            if len(featured) == 5:
+                break
+
+    for item in rows:
         refs = item.get("sources") or [item["source_id"]]
         used.update(refs)
         if instant(item["created_at"]) > now or item["status"] in {"stopped", "expired", "rejected", "cancelled"}:
@@ -142,6 +157,8 @@ def generate(db, account, period, now):
             add("失败与阻碍", title + " · " + item["reason"], refs)
         if item.get("draft"):
             add("草稿（未发送）", title + " · " + item["gap"], refs)
+        if item["id"] in featured:
+            continue
         if item["due_at"]:
             title += " · 截止 " + instant(item["due_at"]).strftime("%Y-%m-%d %H:%M")
         elif item["remind_at"]:
@@ -161,6 +178,7 @@ def generate(db, account, period, now):
     if period != "day":
         settled = ["已完成", "已有产出"]
         priority = settled + [name for name in priority if name not in settled]
+    priority = ["今天接下来", "明天的安排"] + priority
     for section in priority:
         if sections.get(section):
             lines.append(section)

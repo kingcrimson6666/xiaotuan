@@ -64,6 +64,27 @@ class MemoryRelayTest(unittest.TestCase):
         self.assertEqual(recall(QUERY), "")
         self.assertEqual(recall("帮我排学习计划"), "")
 
+    def test_disabled_current_thread_does_not_get_remote_context(self):
+        from security.memory_relay import recall_for_turn
+
+        memory.ingest(self.db, "a", "elsewhere", "other", "user", "我住在宁波", NOW)
+        memory.command(self.db, "a", "disable_source", "turn-a", {}, NOW)
+        self.db.commit()
+        for query in (QUERY, "帮我排学习计划"):
+            self.assertEqual(recall_for_turn(self.database, "a", "known-a", query, now=NOW), "")
+
+    def test_optional_inference_failure_keeps_lexical_results(self):
+        from security.memory_relay import recall_for_turn
+
+        def broken(*_):
+            raise ArithmeticError("optional embedding unavailable")
+
+        memory.ingest(self.db, "a", "other", "resource", "user", "小周一般在路演之前核实进度。", NOW)
+        self.db.commit()
+        reply = recall_for_turn(self.database, "a", "known-a", "上次路演之前谁核实进度？",
+                                ranker=SimpleNamespace(search=broken), now=NOW)
+        self.assertIn("小周", reply)
+
     def exchange(self, request, *, allowed=True):
         from security.memory_relay import handle_connection
 

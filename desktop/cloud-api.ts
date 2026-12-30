@@ -36,6 +36,7 @@ export interface Dispatch {
   result: string | null
   result_id: string | null
   error: string | null
+  error_code?: string
   version: number
   candidates: string[]
   sources: string[]

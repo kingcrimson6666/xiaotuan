@@ -4,9 +4,11 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { CloudModelPicker } from './cloud-model-picker'
 import { ChatSidebar } from '@/app/chat/sidebar'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { chatMessageText } from '@/lib/chat-messages'
+import { queryClient } from '@/lib/query-client'
 import { $connection, $gatewayState, $sessions } from '@/store/session'
 import { $activeProfile } from '@/store/profile'
 import * as sessionControl from '@/store/session-control'
@@ -63,6 +65,30 @@ it('keeps late route receipts with their request, previews child replies, and ke
   const previewOnly = {...task,dispatch:{...task.dispatch,action:'summary',result:null,result_preview:'预算已提交。'}}
   expect(chatMessageText(mainChatMessages([user,previewOnly],'main')[1]!)).toBe('预算已提交。')
 
+})
+
+it('does not announce old quota failures on every load, but keeps them attached to their original request', async () => {
+  const rows = [user, {...task, dispatch:{...task.dispatch, result:null, result_id:null,
+    status:'failed', error:'旧的额度错误', error_code:'insufficient_quota'}},
+    {...user, id:'user2', request_id:'r2', text:'另一项任务'},
+    {...task, id:'dispatch2', request_id:'r2', dispatch:{...task.dispatch, id:'d2',
+      result:null, result_id:null, status:'failed', error:'本次已中断', error_code:'turn_interrupted'}}]
+  request.mockImplementation(async (url: string) => {
+    if (url.endsWith('/workspace/open')) return {status:200, body:workspace}
+    if (url.includes('/timeline?')) return {status:200, body:{items:rows,cursor:4,has_more:false}}
+    if (url.endsWith('/native/bindings')) return {status:200, body:{bindings:{}}}
+    throw Error('Unexpected route')
+  })
+  render(mainUi)
+  const old = (await screen.findByText('旧的额度错误')).closest('details')
+  expect(old?.open).toBe(false)
+  expect(old?.closest('article')?.dataset.requestId).toBe('r1')
+  const live = screen.getByText('本次已中断')
+  expect(live.getAttribute('role')).toBe('alert')
+  expect(live.closest('article')?.dataset.requestId).toBe('r2')
+  fireEvent.click(within(live.closest('article')!).getByRole('button',{name:'重试'}))
+  expect(screen.getByText(/重试可能重复执行/)).toBeTruthy()
+  expect(request.mock.calls.some(([url])=>url.endsWith('/retry'))).toBe(false)
 })
 
 it('shows a compact historical recap and resolves an expanded citation in place', async () => {
@@ -158,6 +184,7 @@ it('keeps cloud tools discoverable and preserves the main draft while changing t
   expect(composer.querySelector('[data-xt-submit]')?.hasAttribute('disabled')).toBe(true)
   expect(within(composer).getByRole('button', {name: '添加任务文件'})).toBeTruthy()
   expect(within(composer).getByRole('button', {name: '工作区'})).toBeTruthy()
+  expect(within(composer).queryByRole('group', {name: '云端默认模型'})).toBeNull()
   draft.textContent = '保留这段草稿'
   fireEvent.input(draft)
   const route = within(composer).getByRole('combobox', {name: '消息去向'}) as HTMLSelectElement
@@ -168,6 +195,144 @@ it('keeps cloud tools discoverable and preserves the main draft while changing t
   expect(route.value).toBe('')
   expect(composer.querySelector('[contenteditable="true"]')).toBe(draft)
   expect(request.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false)
+})
+
+function managedComposer(initial = 'baseline') {
+  Object.defineProperty(window, 'personalAgentCloud', { value: { request, restrictedRelay: true, nativeManagement: true }, configurable: true })
+  request.mockImplementation(async (url: string) => {
+    if (url.endsWith('/workspace/open')) return {status:200, body:workspace}
+    if (url.includes('/timeline?')) return {status:200, body:{items:[],cursor:0,has_more:false}}
+    if (url.endsWith('/native/bindings')) return {status:200, body:{bindings:{}}}
+    return {status:404, body:{}}
+  })
+  const catalog = {
+    provider:'xiaotuan-default', model:initial, providers:[
+      {slug:'xiaotuan-default', name:'小团默认', authenticated:true, models:[initial]},
+      {slug:'example', name:'示例服务', authenticated:true, models:[initial,'saved-model']},
+      {slug:'missing', name:'未配置', authenticated:false, models:['unavailable']}
+    ]
+  }
+  const save = vi.fn(async (body: {provider:string; model:string}) => {
+    catalog.provider = body.provider
+    catalog.model = body.model
+    return {ok:true, ...body}
+  })
+  const read = vi.fn(async () => ({...catalog}))
+  const api = vi.fn(async ({path,method,body}) => {
+    if (path.startsWith('/api/model/options') && (!method || method === 'GET')) return read()
+    if (path === '/api/model/set' && method === 'POST') return save(body)
+    throw Error('Unexpected management request')
+  })
+  vi.stubGlobal('hermesDesktop',{...window.hermesDesktop,api})
+  queryClient.removeQueries({queryKey:['model-options']})
+  const mount = () => render(<MemoryRouter><I18nProvider initialLocale="zh" configClient={null}><CloudWorkspace /></I18nProvider></MemoryRouter>)
+  const open = async () => {
+    const group = await screen.findByRole('group',{name:'云端默认模型'})
+    fireEvent.keyDown(within(group).getByRole('button'),{key:'Enter'})
+    await screen.findByRole('menu')
+  }
+  return {catalog,save,read,api,mount,open}
+}
+
+it.each([true, false])('shares cloud assignment across main, child, changes and lost reads (managed recents %s)', async (recents) => {
+  const {catalog, read, save} = managedComposer('gpt-test')
+  resetCloudDirectory()
+  publishDirectory({...workspace, recent_ids:recents ? ['p-work'] : undefined,
+    conversations: workspace.conversations.map(c => ({...c, summary:''}))}, {})
+  expect($directory.get()?.workspace.main_id).toBe(recents ? 'main' : undefined)
+  render(<MemoryRouter><I18nProvider initialLocale="zh" configClient={null}>
+    <CloudModelPicker mainId="main" /><CloudModelPicker />
+  </I18nProvider></MemoryRouter>)
+  const groups = screen.getAllByRole('group', {name:'云端默认模型'})
+  expect(groups.map(g => g.dataset.xtModelSurface)).toEqual(['main', 'child'])
+  const displayed = async (label: string) => waitFor(() => {
+    for (const group of groups) expect(group.textContent?.toLowerCase()).toContain(label)
+  })
+  await displayed('gpt-test')
+  expect(queryClient.getQueriesData({queryKey:['model-options','cloud-default']})).toHaveLength(1)
+  catalog.model = 'saved-model'
+  catalog.provider = 'example'
+  await act(async () => { await queryClient.invalidateQueries({queryKey:['model-options']}) })
+  await displayed('saved model')
+  read.mockRejectedValueOnce(new Error('offline'))
+  await act(async () => { await queryClient.invalidateQueries({queryKey:['model-options']}) })
+  await displayed('模型未同步')
+  await act(async () => { await queryClient.invalidateQueries({queryKey:['model-options']}) })
+  await displayed('saved model')
+  expect(save).not.toHaveBeenCalled()
+  cleanup()
+  resetCloudDirectory()
+})
+
+it('switches the cloud default from the main composer without changing the draft or destination, and follows Settings', async () => {
+  const {catalog,save,mount,open} = managedComposer()
+  mount()
+  const composer = await screen.findByRole('region',{name:'主会话消息输入'})
+  const draft = composer.querySelector('[contenteditable="true"]') as HTMLElement
+  const target = within(composer).getByRole('combobox',{name:'消息去向'}) as HTMLSelectElement
+  draft.textContent = '保留我的草稿'
+  fireEvent.input(draft)
+  fireEvent.change(target,{target:{value:'p-work'}})
+  const group = await screen.findByRole('group',{name:'云端默认模型'})
+  await waitFor(()=>expect(group.textContent?.toLowerCase()).toContain('baseline'))
+  await open()
+  expect(screen.queryByText('unavailable')).toBeNull()
+  const rows = await screen.findAllByRole('menuitemradio',{name:'baseline'})
+  expect(rows.map(r=>r.getAttribute('aria-checked'))).toEqual(['true','false'])
+  fireEvent.click(screen.getByRole('menuitemradio',{name:'saved-model'}))
+  await waitFor(()=>expect(save).toHaveBeenCalledWith({provider:'example',model:'saved-model',scope:'main'}))
+  await waitFor(()=>expect(group.textContent?.toLowerCase()).toContain('saved model'))
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(composer.querySelector('[contenteditable="true"]')).toBe(draft)
+  expect(draft.textContent).toBe('保留我的草稿')
+  expect(target.value).toBe('p-work')
+  expect(request.mock.calls.some(([url])=>url.endsWith('/requests'))).toBe(false)
+  catalog.provider = 'xiaotuan-default'
+  catalog.model = 'baseline'
+  await act(async()=>{await queryClient.invalidateQueries({queryKey:['model-options']})})
+  await waitFor(()=>expect(group.textContent?.toLowerCase()).toContain('baseline'))
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it('reconciles a lost cloud default reply without a second write, even after leaving the main chat', async () => {
+  const {catalog,save,mount,open} = managedComposer()
+  let finish!: () => void
+  save.mockImplementationOnce(async choice => {
+    await new Promise<void>(resolve => { finish = resolve })
+    Object.assign(catalog, choice)
+    throw Error('reply lost')
+  })
+  const first = mount()
+  await open()
+  fireEvent.click(await screen.findByRole('menuitemradio',{name:'saved-model'}))
+  const group = await screen.findByRole('group',{name:'云端默认模型'})
+  await waitFor(()=>expect(within(group).getByRole('button').hasAttribute('disabled')).toBe(true))
+  expect(group.textContent?.toLowerCase()).toContain('baseline')
+  first.unmount()
+  mount()
+  const next = await screen.findByRole('group',{name:'云端默认模型'})
+  expect(within(next).getByRole('button').hasAttribute('disabled')).toBe(true)
+  await act(async()=>finish())
+  await waitFor(()=>expect(next.textContent?.toLowerCase()).toContain('saved model'))
+  await waitFor(()=>expect(within(next).getByRole('button').hasAttribute('disabled')).toBe(false))
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the old model on cancellation and retries a catalog read without resubmitting a switch', async () => {
+  const {save,read,mount,open} = managedComposer()
+  read.mockRejectedValueOnce(Error('unavailable'))
+  save.mockRejectedValueOnce(Error('已取消'))
+  mount()
+  const group = await screen.findByRole('group',{name:'云端默认模型'})
+  await waitFor(()=>expect(group.textContent).toContain('模型未同步'))
+  await open()
+  fireEvent.click(await screen.findByRole('menuitemradio',{name:'saved-model'}))
+  await waitFor(()=>expect(save).toHaveBeenCalledTimes(1))
+  await waitFor(()=>expect(group.textContent?.toLowerCase()).toContain('baseline'))
+  await open()
+  expect((await screen.findByRole('menuitemradio',{name:'saved-model'})).getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(screen.getAllByRole('menuitemradio',{name:'baseline'})[0]!)
+  expect(save).toHaveBeenCalledTimes(1)
 })
 
 it('shows the routed result in the native thread and opens its freshly-resolved stored session', async () => {
@@ -402,6 +567,7 @@ it('clears three consecutive submits before any receipt and posts each intent in
   await finish(true)
   await waitFor(() => expect(screen.getAllByText('正在判断会话…')).toHaveLength(3))
   expect(document.querySelectorAll('[data-main-user-request]')).toHaveLength(3)
+  expect(document.querySelectorAll('[data-main-user-request] .checkpoint-container')).toHaveLength(0)
 })
 
 it('retries only the failed entry with its original target and id after reopening', async () => {
@@ -434,6 +600,7 @@ it('retries only the failed entry with its original target and id after reopenin
   expect(reopened.textContent).toBe('新草稿')
   await waitFor(() => expect(screen.getAllByText('正在判断会话…')).toHaveLength(2))
   expect(document.querySelectorAll('[data-main-user-request]')).toHaveLength(2)
+  expect(document.querySelectorAll('[data-main-user-request] .checkpoint-container')).toHaveLength(0)
 })
 
 function setNativeForward(port: number, host = 'cloud.example') {

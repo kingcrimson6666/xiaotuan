@@ -94,16 +94,55 @@ def prepare(source: Path, output: Path) -> None:
     def include(file: str, line: str, name: str) -> None:
         change(file, line, f"import {{ {name} }} from '@/app/cloud-relay'\n" + line)
 
+    # Hermes' /messages/around accepts a prompt ID, never an answer ID.
+    # Keep the exact row for mounting. Resolve a separate page anchor with
+    # the native timeline and the same owner/profile as the selected view.
+    thread = 'components/assistant-ui/thread/'
+    line = 'export interface TimelineRevealRequest {\n  id: string'
+    change(thread+'timeline-data.ts', line, line+'\n  answerRow?: boolean')
+    line = 'revealRow?: (rowId: number, signal: AbortSignal)'
+    change(thread+'transcript-window.tsx', line,
+           'revealRow?: (rowId: number, signal: AbortSignal, answerRow?: boolean)')
+    reveal = thread+'use-timeline-reveal.ts'
+    line = '          !latest.current.groups.some(group => group.id === id) &&'
+    change(reveal, line, """          !(request.answerRow && loaded && latest.current.history.currentMessages.includes(loaded)) &&
+""" + line)
+    change(reveal, 'await latest.current.history.revealRow(rowId, controller.signal)',
+           'await latest.current.history.revealRow(rowId, controller.signal, request.answerRow)')
+    history = 'app/chat/history-window.ts'
+    change(history, '  signal: AbortSignal\n): Promise<HistoryPage> {',
+           '  signal: AbortSignal,\n  answerRow = false\n): Promise<HistoryPage> {')
+    line = '  const query = new URLSearchParams({ row_id: String(rowId), limit: String(HISTORY_WINDOW_LIMIT) })'
+    change(history, line, """  const pageRowId = answerRow ? await previousPromptRowId(storedId, scope, rowId) : rowId
+  signal.throwIfAborted()
+  if (pageRowId === null) throw new Error('No prompt for the selected answer.')
+  const query = new URLSearchParams({ row_id: String(pageRowId), limit: String(HISTORY_WINDOW_LIMIT) })""")
+    change(history, 'async (rowId: number, signal: AbortSignal): Promise<string | null> => {',
+           'async (rowId: number, signal: AbortSignal, answerRow = false): Promise<string | null> => {')
+    change(history, 'fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal),',
+           'fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal, answerRow),')
+
     # Restricted Connector sessions do not expose repository or migration APIs.
     view = "app/chat/index.tsx"
     anchor = "import { useSessionView } from './session-view'"
-    change(view, anchor, anchor + "\nimport { useNativeWorkFile } from '../cloud-files'")
+    change(view, anchor, anchor + """
+import { useNativeWorkFile } from '../cloud-files'
+import { nativeManagement } from '../cloud-relay'
+import { CloudModelPicker } from '../cloud-model-picker'""")
     anchor = '  const setupChat = useSetupChatView()'
     change(view, anchor, '  const workFile = useNativeWorkFile(storedId, activeSessionId)\n' + anchor)
     # Keep the file controls inside the measured native composer, including
     # when the composer is detached from its pane or wraps on a narrow display.
     anchor = '              <ChatBar\n'
-    change(view, anchor, anchor + '                workControls={workFile.controls}\n')
+    # A resumed session can paint its transcript before it has a native model.
+    # The shared toolbar works even when Hermes folds its own model controls.
+    change(view, anchor, anchor + """                workControls={nativeManagement() && !setupChat ? (
+                  <div className="pa-work-controls">
+                    {workFile.controls}
+                    <CloudModelPicker disabled={!gatewayOpen} />
+                  </div>
+                ) : workFile.controls}
+""")
     change('app/chat/composer/types.ts', 'export interface ChatBarProps {',
            'export interface ChatBarProps {\n  workControls?: ReactNode')
     bar = 'app/chat/composer/index.tsx'
@@ -201,7 +240,8 @@ import { restrictedCloudRelay } from '@/app/cloud-relay'
     patch = repo / 'desktop/xiaotuan.patch'
     subprocess.run(['git', 'apply', '-p1', '--whitespace=error', str(patch)],
                    cwd=output, env=isolated_git(output), timeout=30, check=True)
-    enable_native_management(change)
+    enable_native_management(change, include)
+    enable_queued_questions(change)
     enable_private_board(src,change)
     owner_catalog(src,change)
     # A clean upstream checkout can omit an empty public directory.
@@ -210,6 +250,37 @@ import { restrictedCloudRelay } from '@/app/cloud-relay'
         shutil.copyfile(repo / 'desktop/brand' / asset, output / 'public' / asset)
     (output / 'public/pa-workspace-renderer.json').write_text(
         json.dumps(signature(), sort_keys=True), encoding='utf-8')
+
+
+def enable_queued_questions(change):
+    """Transfer an admitted cloud question from the queue to its own live turn."""
+    submit = 'app/session/hooks/use-prompt-actions/submit.ts'
+    line = "import { trackPendingSubmission } from '@/store/pending-submissions'"
+    change(submit, line, "import { acceptCloudQueue, insertCloudQuestion } from '@/app/cloud-queued-turn'\n" + line)
+    line = '              trackPendingSubmission(targetStoredSessionId ?? liveSessionId, {'
+    change(submit, line, """              if (queueAdmission && !legacyAccepted && options?.displayKind !== 'hidden') {
+                const question = acceptCloudQueue(receiptSessionId, result, buildUserMessage())
+                if (question) {
+                  // Start won the race against the submit ACK. Keep any deltas already painted.
+                  updateSessionState(receiptSessionId, state => state.interrupted || !state.turnLive ? state : ({
+                    ...state,
+                    messages: insertCloudQuestion(state.messages, question, state.streamId)
+                  }), targetStoredSessionId)
+                }
+              }
+""" + line)
+    stream = 'app/session/hooks/use-message-stream/gateway-event/message-stream.ts'
+    line = "import type { BillingBlock } from '@hermes/shared'"
+    change(stream, line, line + "\nimport { finishCloudQueue, insertCloudQuestion, startCloudQueue } from '@/app/cloud-queued-turn'")
+    line = '    const seededAt = sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt'
+    change(stream, line, """    const question = event.session_id === sessionId
+      ? startCloudQueue(sessionId, event.admission_id, event.profile, occurredAt)
+      : undefined
+""" + line)
+    line = '        // Backend accepted the turn — the no-payload settle gate below may'
+    change(stream, line, '        messages: insertCloudQuestion(state.messages, question),\n' + line)
+    line = '    lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)'
+    change(stream, line, '    if (event.session_id === sessionId) finishCloudQueue(sessionId, event.admission_id, event.profile)\n' + line)
 
 
 def owner_catalog(src, change):
@@ -227,6 +298,11 @@ def owner_catalog(src, change):
 
     provider='app/settings/providers-settings.tsx'
     imports(provider,model=True)
+    line = "import { SavedProvider } from '@/app/cloud-native-catalog'"
+    change(provider, line, line + "\nimport { useCloudModelOptions } from '@/app/cloud-model-options'")
+    line = '  const scopeProfile = useStore($settingsRequestProfile)'
+    change(provider, line, line + """
+  const { catalog } = useCloudModelOptions(nativeManagement() && view === 'keys', undefined, scopeProfile)""")
     change(provider, "    if (info.category !== 'provider') {",
            "    if (info.category !== 'provider' || (nativeManagement() && !('managed' in info && info.managed === true))) {")
     change(provider, '  const hasOauth = oauthProviders.length > 0', """
@@ -251,7 +327,8 @@ def owner_catalog(src, change):
     change(provider,line,line+"""
                     {nativeManagement() && group.primary[1].is_set && group.primary[1].provider &&
                       <SavedProvider envName={group.primary[0]} provider={group.primary[1].provider}
-                        key={group.primary[0]} onSelected={onMainModelChanged} />}""")
+                        key={group.primary[0]} catalog={catalog.isError ? undefined : catalog.data}
+                        onSelected={onMainModelChanged} />}""")
 
     tools='app/capabilities/toolsets/toolsets-tab.tsx'
     imports(tools,tools=True)
@@ -408,7 +485,7 @@ def enable_private_board(src, change):
     : normalized""")
 
 
-def enable_native_management(change):
+def enable_native_management(change, include):
     # Cron is normally a modal. Host the same component inside its page or
     # split pane so that changing tabs never stacks two navigation layers.
     cron = 'app/cron/index.tsx'
@@ -433,6 +510,102 @@ def enable_native_management(change):
            'return nativeManagement() || isDesktopFsRemoteMode() ? remoteGit')
     def owner(file, anchor):
         change(file, anchor, "import { nativeManagement } from '@/app/cloud-relay'\n" + anchor)
+
+    # A typed follow-up belongs in the server FIFO. The local Hermes default
+    # would first try session.redirect, which cancels a live generation.
+    mode = 'app/session/hooks/use-busy-input-mode.ts'
+    include(mode, "import { useStore } from '@nanostores/react'", 'restrictedCloudRelay')
+    change(mode, '  const configured = !canonical &&',
+           "  const configured: BusyInputMode | null = restrictedCloudRelay() ? 'queue' : !canonical &&")
+    composer = 'app/chat/composer/hooks/use-composer-submit.ts'
+    include(composer, "import { SLASH_COMMAND_RE } from '@hermes/shared'",
+            'cloudAttachmentWarning, restrictedCloudRelay')
+    change(composer, '            current.onSteer &&', '            !restrictedCloudRelay() && current.onSteer &&')
+    change(composer, "  const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {",
+           """  const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
+    if (restrictedCloudRelay()) {
+      if (draftRef.current.trim() && !attachments.length) queueCurrentDraft()
+      return
+    }""")
+    line = '    const parked = answerParkedCardWithDraft(text, payloadPresent)'
+    change(composer, line, """    const warning = cloudAttachmentWarning(attachments)
+    if (warning && !queueEdit) {
+      notify({ kind: 'warning', title: '消息未发送', message: warning })
+      return
+    }
+
+""" + line)
+    upload = 'app/session/hooks/use-prompt-actions/index.ts'
+    include(upload, "import { uploadServerOwnedImage } from './upload-server-image'",
+            'cloudAttachmentWarning, restrictedCloudRelay')
+    line = '  const path = attachment.path ?? \'\''
+    change(upload, line, """  const warning = cloudAttachmentWarning([attachment])
+  if (warning) throw new Error(warning)
+""" + line)
+    change(upload, "      const needsUpload =\n        attachment.kind === 'file' &&",
+           "      const needsUpload =\n        !restrictedCloudRelay() && attachment.kind === 'file' &&")
+    tests = 'app/chat/composer/hooks/use-composer-submit.test.tsx'
+    line = "  it('routes a refused native steer through canonical queue admission', async () => {"
+    change(tests, line, """  it.each([false, true])('preserves a cloud image draft before admission (busy %s)', busy => {
+    vi.stubGlobal('personalAgentCloud', { restrictedRelay: true, nativeManagement: true })
+    try {
+      const view = renderSubmitHook({ busy, text: 'keep this draft',
+        attachments: [{ id: 'sample', label: 'sample.png', kind: 'image', path: 'sample.png' }] })
+      act(() => view.hook.result.current.submitDraft())
+      expect(view.clearDraft).not.toHaveBeenCalled()
+      expect(view.onSubmit).not.toHaveBeenCalled()
+      expect(view.onSteer).not.toHaveBeenCalled()
+      expect(view.queueCurrentDraft).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+""" + line)
+
+    # Stashed fresh-draft keys have no owner or server row. A probe of such
+    # a key could falsely mark an unsent composition as gone.
+    prune = 'store/dead-session-prune.ts'
+    change(prune, 'import { clearSessionDraft, stashedDraftScopes }',
+           'import { clearSessionDraft, isFreshDraftScope, stashedDraftScopes }')
+    change(prune, '  return [...candidates].filter(id => {',
+           '  return [...candidates].filter(id => {\n    if (isFreshDraftScope(id)) return false')
+    prune_test = 'store/dead-session-prune.test.ts'
+    line = "      $sessions.set([row('a'), row('b')])\n      expect(vi.getTimerCount()).toBe(1)"
+    change(prune_test, line, """      $sessions.set([row('a'), row('b')])
+      // Flush the zero-delay persistence write, without advancing the sweep.
+      vi.advanceTimersByTime(0)
+      expect(getSessionMock).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(1)""")
+    line = "    stashSessionDraft('__new__', 'brand new', [])"
+    change(prune_test, line, line + "\n    stashSessionDraft('__new__:instance', 'unsent', [])")
+    line = "    expect(takeSessionDraft('__new__').text).toBe('brand new')"
+    change(prune_test, line, line + """
+    expect(takeSessionDraft('__new__:instance').text).toBe('unsent')
+    expect(getSessionMock.mock.calls.some(([id]) => id.startsWith('__new__'))).toBe(false)""")
+    probe = 'app/session/hooks/use-session-actions/utils.ts'
+    line = "import { getSession } from '@/hermes'"
+    change(probe, line, line + "\nimport { isFreshDraftScope } from '@/store/composer'")
+    line = '): Promise<StoredSessionProbe> {'
+    change(probe, line, line + "\n  if (isFreshDraftScope(storedSessionId)) return { status: 'inconclusive' }")
+    git = 'lib/desktop-git.ts'
+    change(git, 'import { nativeManagement, restrictedCloudRelay }',
+           'import { nativeManagement, outsideCloudWorkspace, restrictedCloudRelay }')
+    change(git, "repoStatus: repoPath => gitGet<HermesRepoStatus | null>",
+           "repoStatus: repoPath => outsideCloudWorkspace(repoPath) ? Promise.resolve(null) : gitGet<HermesRepoStatus | null>")
+    change(git, "      gitGet<HermesReviewList>('review/list',",
+           "      outsideCloudWorkspace(repoPath) ? Promise.resolve({ base: null, files: [] }) : gitGet<HermesReviewList>('review/list',")
+    change(git, "    revParse: async (repoPath, ref) =>",
+           "    revParse: async (repoPath, ref) => outsideCloudWorkspace(repoPath) ? null :")
+    # Preserve the contributed board when enabled. A disabled plugin's deep
+    # link belongs to its settings, never the chat session lookup ladder.
+    routes = 'app/routes.ts'
+    change(routes, 'RESERVED_PATHS.has(path) || isContributedPath(path)',
+           "RESERVED_PATHS.has(path) || (restrictedCloudRelay() && path === '/kanban') || isContributedPath(path)")
+    surfaces = 'app/contrib/surfaces.tsx'
+    include(surfaces, "import { Navigate, Route, Routes, useParams } from 'react-router'", 'restrictedCloudRelay')
+    line = '      <Route element={chatView} path=":sessionId" />'
+    change(surfaces, line, """      {restrictedCloudRelay() && !routeContributions.some(route => route.path === '/kanban') &&
+        <Route path="kanban" element={<Navigate replace to="/capabilities?tab=plugins&plugin=kanban" />} />}
+""" + line)
 
     voice = 'api/system.ts'
     line = 'export const AUDIO_SPEAK_MIN_REQUEST_TIMEOUT_MS = 180_000'
@@ -554,13 +727,81 @@ def enable_native_management(change):
   }""")
 
     models = 'lib/model-options.ts'
+    # The private Hermes gateway reports its internal transport model in every
+    # session snapshot. Only the vault's model/options knows the user selection.
+    controls = 'app/chat/composer/controls.tsx'
+    line = "import { ModelPill } from './model-pill'"
+    change(controls, line, line + "\nimport { nativeManagement, restrictedCloudRelay } from '@/app/cloud-relay'")
+    line = '          {hideModelPill ? null : ('
+    change(controls, line, """          {hideModelPill || nativeManagement() ? null : restrictedCloudRelay() ? (
+            <span className="text-xs text-muted-foreground">云端默认模型</span>
+          ) : (""")
     owner(models, "import { getGlobalModelOptions, type HermesGateway } from '@/hermes'")
     line = '  const dispatch = request ?? (gateway ? gateway.request.bind(gateway) : null)'
     change(models, line, '  if (nativeManagement()) return restModelOptions(explicitOnly, refresh, profile)\n' + line)
     main = 'app/settings/model-settings.tsx'
     owner(main, "import { useStore } from '@nanostores/react'")
+    # Hermes initializes the settings fields once on mount. On a cloud computer
+    # the persisted selection can change while the page stays open. Keep the
+    # upstream controls but display the same directory as both composers.
+    line = "import { setMainModelAssignment } from '@/store/model-assignment'"
+    change(main, line, line + "\nimport { reconcileCloudModel, useCloudModelDraft } from '@/app/cloud-model-options'")
+    line = "  const showMain = subpage === undefined || subpage === 'main'"
+    change(main, line, line + """
+  const managedMain = nativeManagement() && showMain
+  const cloud = useCloudModelDraft(managedMain, scopeProfile)""")
+    change(main, 'const [mainModel, setMainModel]', 'const [localMainModel, setMainModel]')
+    change(main, 'const [selectedProvider, setSelectedProvider]', 'const [localProvider, setSelectedProvider]')
+    line = "  const [selectedModel, setSelectedModel] = useState('')"
+    change(main, line, """  const [localModel, setSelectedModel] = useState('')
+  const mainModel = managedMain ? cloud.current ?? null : localMainModel
+  const selectedProvider = managedMain ? cloud.value?.provider ?? '' : localProvider
+  const selectedModel = managedMain ? cloud.value?.model ?? '' : localModel""")
+    change(main, 'useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])',
+           """useMemo(() => managedMain
+    ? cloud.current?.providers ?? []
+    : withCustomModels(catalogProviders, customModels), [managedMain, cloud.current, catalogProviders, customModels])""")
+    change(main, """          getGlobalModelInfo(scopeProfile),
+          getGlobalModelOptions(undefined, scopeProfile),""", """          managedMain ? null : getGlobalModelInfo(scopeProfile),
+          managedMain ? null : getGlobalModelOptions(undefined, scopeProfile),""")
+    change(main, """    [m.loadFailed, scopeProfile, setCaughtError]
+  )
+
+  useEffect(() => {
+    void refresh()""", """    [managedMain, m.loadFailed, scopeProfile, setCaughtError]
+  )
+
+  useEffect(() => {
+    void refresh()""")
+    change(main, """      setApplying(false)
+    }
+  }, [
+    m,
+    onMainModelChanged,""", """      if (managedMain) await reconcileCloudModel()
+      setApplying(false)
+    }
+  }, [
+    m,
+    managedMain,
+    onMainModelChanged,""")
+    change(main, """      {showMain && (
+        <section>""", """      {managedMain && !cloud.current ? (
+        <div role="status" className="flex items-center gap-3 text-sm text-muted-foreground">
+          {cloud.reading ? '正在读取云端模型…' : '模型未同步'}
+          <Button size="sm" disabled={cloud.reading} onClick={() => void cloud.refresh()}>重新读取</Button>
+        </div>
+      ) : showMain && (
+        <section>""")
     change(main, '{m.appliesDesc}',
-           "{nativeManagement() ? '云端默认模型用于这台云电脑上的后续请求。切换前需要确认，已发送的消息不受影响。' : m.appliesDesc}")
+           """{managedMain ? '切换后，所有设备的后续请求都会使用新模型，包括还在排队的消息。' : m.appliesDesc}
+            {managedMain && cloud.dirty && cloud.current && <span className="mt-1 block" role="status">
+              云端当前使用 {cloud.current.provider} / {cloud.current.model}，以下选择尚未应用。
+            </span>}""")
+    change(main, 'onValueChange={switchProvider} value={selectedProviderRow?.slug',
+           'onValueChange={managedMain ? cloud.chooseProvider : switchProvider} value={selectedProviderRow?.slug')
+    change(main, 'onValueChange={setSelectedModel}', 'onValueChange={managedMain ? cloud.chooseModel : setSelectedModel}')
+    change(main, 'disabled={!selectedProvider || !selectedModel || applying}',
+           'disabled={!selectedProvider || !selectedModel || applying || (managedMain && (!cloud.dirty || cloud.reading))}')
     picker = 'app/session/hooks/use-model-controls.ts'
     line = "import { getGlobalModelInfo } from '@/hermes'"
     owner(picker, line)

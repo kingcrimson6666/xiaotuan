@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUp, ChevronRight, Download, FilePlus2, FileText, Folder, FolderPlus, Play, RefreshCw, Save, Terminal, Upload, Wrench } from 'lucide-react'
+import { Tip } from '@/components/ui/tooltip'
 import './cloud-workbench.css'
 
 type Entry = { name: string; path: string; isDirectory: boolean }
@@ -107,8 +108,10 @@ export default function CloudWorkbench() {
             <button aria-label="上一级" type="button" disabled={busy || directory === '/workspace'}
               onClick={() => void work(() => browse(parentOf(directory)))}><ArrowUp /></button>
             <span title={directory} dir="rtl">{directory.replace(/^\/workspace/, '~')}</span>
-            <button aria-label="上传文件" title="上传文件，最大 8 MiB" type="button" disabled={busy}
-              onClick={()=>void transfer('upload',directory)}><Upload /></button>
+            <Tip label="上传文件，最大 8 MiB">
+              <button aria-label="上传文件" aria-description="最大 8 MiB" type="button" disabled={busy}
+                onClick={()=>void transfer('upload',directory)}><Upload /></button>
+            </Tip>
             <button aria-label="刷新" type="button" disabled={busy}
               onClick={() => void work(() => browse(directory))}><RefreshCw /></button>
           </div>
@@ -122,11 +125,13 @@ export default function CloudWorkbench() {
             <button type="submit" aria-label="创建" disabled={busy || !name.trim()}><ChevronRight /></button>
           </form>}
           <div className="xt-work-tree">
-            {rows.map(row => <button type="button" key={row.path} title={row.name} disabled={busy}
-              aria-pressed={row.path === doc?.path} onClick={() => void work(async () => {
-                if(row.isDirectory) await browse(row.path)
-                else {setTab('files');await open(row.path)}
-              })}>{row.isDirectory ? <Folder /> : <FileText />}<span>{row.name}</span></button>)}
+            {rows.map(row => <Tip key={row.path} label={row.name}>
+              <button type="button" disabled={busy} aria-description={row.isDirectory ? '文件夹' : '文件'}
+                aria-pressed={row.path === doc?.path} onClick={() => void work(async () => {
+                  if(row.isDirectory) await browse(row.path)
+                  else {setTab('files');await open(row.path)}
+                })}>{row.isDirectory ? <Folder /> : <FileText />}<span>{row.name}</span></button>
+            </Tip>)}
             {!busy && !rows.length && <p>目录为空</p>}
           </div>
         </div>
@@ -135,8 +140,10 @@ export default function CloudWorkbench() {
             <p>文件保存在云电脑，可在这里编辑，也能用终端处理。</p></div> :
             <>
               <div className="xt-work-path"><span>{doc.path}{modified ? ' · 未保存' : ''}</span>
-                <button aria-label="下载到本机" title="下载到本机" type="button" disabled={busy || !!modified}
-                  onClick={()=>void transfer('download',doc.path)}><Download /></button>
+                <Tip label="下载到本机">
+                  <button aria-label="下载到本机" type="button" disabled={busy || !!modified}
+                    onClick={()=>void transfer('download',doc.path)}><Download /></button>
+                </Tip>
                 <button type="button" disabled={busy || !modified} onClick={() => void save()}><Save />保存</button></div>
               {preview ? <img className="xt-file-image" src={preview} alt={doc.path} /> :
                 doc.binary ? <div className="xt-work-empty"><FileText /><p>此文件无法在文本编辑器打开，可下载到本机。</p></div> : <>

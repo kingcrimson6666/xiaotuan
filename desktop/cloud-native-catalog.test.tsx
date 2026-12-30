@@ -9,6 +9,22 @@ vi.mock('@/lib/query-client',()=>({queryClient:{invalidateQueries:mocks.cache}})
 afterEach(()=>{ vi.clearAllMocks(); vi.unstubAllGlobals() })
 
 describe('saved cloud providers',()=>{
+  it('shows the actual global model, including changes made from the main composer',()=>{
+    const models = ['saved','changed']
+    const catalog = {provider:'demo',model:'saved',providers:[{name:'Demo',slug:'demo',models}]}
+    const view = render(<SavedProvider envName="DEMO_API_KEY" provider="demo" catalog={catalog}/>)
+    fireEvent.click(screen.getByText('指定模型'))
+    const input = screen.getByLabelText('模型 ID') as HTMLInputElement
+    expect(input.value).toBe('saved')
+    expect(screen.getByText('设为云端默认').hasAttribute('disabled')).toBe(true)
+    view.rerender(<SavedProvider envName="DEMO_API_KEY" provider="demo" catalog={{...catalog,model:'changed'}}/>)
+    expect(input.value).toBe('changed')
+    fireEvent.change(input,{target:{value:'unfinished'}})
+    view.rerender(<SavedProvider envName="DEMO_API_KEY" provider="demo" catalog={catalog}/>)
+    expect(input.value).toBe('unfinished')
+    expect(mocks.assign).not.toHaveBeenCalled()
+  })
+
   it('requests only a model list with a stored key and separately confirms a switch',async()=>{
     const api=vi.fn().mockResolvedValue({ok:true,models:['demo','second'],message:'已连接'})
     vi.stubGlobal('hermesDesktop',{api})

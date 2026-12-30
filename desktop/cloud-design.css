@@ -457,6 +457,24 @@ div.xt-account { cursor: default; }
 }
 [data-xiaotuan] .pa-destination:has(select:focus-visible) { outline: 2px solid var(--ring); outline-offset: 1px; }
 [data-xiaotuan] .pa-destination button { flex: none; padding: .1rem; }
+.pa-cloud-model {
+  display: flex;
+  min-width: 0;
+  max-width: min(14rem, 43%);
+  margin-inline-start: auto;
+}
+[data-xiaotuan] .pa-cloud-model > button {
+  max-width: 100%;
+  height: 1.95rem;
+  padding-inline: .5rem;
+  border-radius: .6rem;
+  color: var(--xt-muted);
+  font-size: .8rem;
+}
+[data-xiaotuan] .pa-cloud-model > button:is(:hover,[data-state=open]) {
+  color: var(--xt-ink);
+  background: var(--xt-hover);
+}
 [data-xiaotuan] [data-xt-grid] :is([data-xt-menu],[data-xt-controls]) button {
   border-radius: 1.125rem;
   min-height: 1.875rem;
@@ -483,7 +501,7 @@ div.xt-account { cursor: default; }
     grid-template-columns: auto 1fr;
     gap: .35rem;
   }
-  [data-xiaotuan] [data-xt-work] .pa-destination { margin-left: auto; }
+  [data-xiaotuan] [data-xt-work] .pa-work-controls:not(:has(.pa-cloud-model)) .pa-destination { margin-left: auto; }
 }
 @container xt-composer (max-width: 23rem) {
   [data-xiaotuan] [data-xt-work] .pa-destination { margin-left: 0; }

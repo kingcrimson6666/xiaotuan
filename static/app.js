@@ -646,7 +646,7 @@ function dispatchCard(row) {
   if (["failed","unknown"].includes(d.status)) {
     add("重试",() => {
       const retry = () => mutate("dispatches/" + pathId(d.id) + "/retry",{expected_version:d.version});
-      if (d.status === "unknown") {
+      if (d.status === "unknown" || d.error_code === "turn_interrupted") {
         simpleDialog("确认重试","上次执行的结果尚未确定。请先核对是否已经产生外部操作，重试可能重复执行。","确认重试",retry);
       } else retry();
     });

@@ -273,6 +273,49 @@ export function ChildFiles({viewport,rows}:{
   })}</>
 }
 
+const noRecords: TimelineRow[] = []
+
+// A dispatch belongs to one turn. A past failure is never the status of the
+// current composer, even when both turns share the same native session.
+function ChildTurns({rows, pending, retry}: {
+  rows: TimelineRow[]
+  pending: string | null
+  retry: (row: TimelineRow) => Promise<void>
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const turns = rows.filter(r => r.kind !== 'assistant_notice' && r.role !== 'system')
+  const current = turns.at(-1)
+  const failures = turns.filter(r => r.role === 'dispatch' && r.dispatch &&
+    (r.dispatch.status === 'failed' || r.dispatch.status === 'unknown'))
+  const history = failures.filter(r => r !== current)
+  const waiting = turns.filter(r => r.role === 'dispatch' && r.dispatch?.status === 'queued')
+  const blocked = waiting.length > 0 && failures.some(r => r.dispatch?.status === 'unknown')
+  const failure = (r: TimelineRow, live: boolean) => (
+    <div key={r.id} role={live ? 'alert' : undefined}
+      className={live ? 'my-2 text-sm text-destructive' : 'my-2 text-sm text-muted-foreground'}>
+      {!live && <p className="truncate" title={r.dispatch!.text}>
+        <time dateTime={r.created_at}>{new Date(r.created_at).toLocaleString()}</time> · {r.dispatch!.text}
+      </p>}
+      {r.dispatch!.error || '任务未完成'}{' '}
+      <button type="button" className="underline" disabled={pending !== null} onClick={() => void retry(r)}>
+        重试任务
+      </button>
+    </div>
+  )
+  return <>
+    {history.length > 0 && <div className="my-2 text-xs text-muted-foreground" data-xt-past-turns>
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
+        {expanded ? '收起' : '查看'}历史未完成任务（{history.length}）
+      </button>
+      {expanded && history.map(r => failure(r, false))}
+    </div>}
+    {current && failures.includes(current) && failure(current, true)}
+    {waiting.length > 0 && <p role="status" className="my-2 text-sm text-muted-foreground">
+      {blocked ? '前一项任务的结果待核对，后续消息正在排队。' : '有 ' + waiting.length + ' 条消息正在排队。'}
+    </p>}
+  </>
+}
+
 export function ChildResults({
   viewport,
   cid,
@@ -291,7 +334,8 @@ export function ChildResults({
   const anchor = useStore($resultAnchor)
   const [missing, setMissing] = useState<typeof anchor>(null)
   const target = anchor?.cid === cid ? anchor.recordId : null
-  const [rows, setRows] = useState<TimelineRow[]>([])
+  const [snapshot, setSnapshot] = useState<{cid: string; rows: TimelineRow[]} | null>(null)
+  const rows = snapshot?.cid === cid ? snapshot.rows : noRecords
   const [sourceExcerpt, setSourceExcerpt] = useState<TimelineRow | null>(null)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
@@ -299,7 +343,9 @@ export function ChildResults({
   const retryKeys = useRef(new Map<string, string>())
   async function retryDispatch(row: TimelineRow) {
     const d = row.dispatch
-    if (!d || pending || (d.status === 'unknown' && !window.confirm('上次执行结果尚未核实，确认重试？'))) return
+    if (!d || pending) return
+    if ((d.status === 'unknown' || d.error_code === 'turn_interrupted') &&
+      !window.confirm('上次执行可能已完成部分操作。请先核对，确认要重试吗？')) return
     setPending(d.id)
     const key = d.id + '/' + d.version
     const token = retryKeys.current.get(key) || crypto.randomUUID()
@@ -320,22 +366,32 @@ export function ChildResults({
   }
   const acknowledged = useRef(0)
   useEffect(() => {
+    acknowledged.current = 0
+    setSourceExcerpt(null)
+    setError('')
+  }, [cid])
+  useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
         const list = childRecords(await readMainTimeline(cid, controller.signal), cid)
+        if (controller.signal.aborted) return
         if (target && !list.some((r) => r.id === target)) {
           const source = await api<TimelineRow>('sources/' + encodeURIComponent(target), undefined, controller.signal)
-          if (source.conversation_id === cid) list.push(source)
+          // A detached citation is older than the visible page. It must not
+          // replace the status of the last submit when resolving a deep link.
+          if (source.conversation_id === cid) list.unshift(source)
         }
+        if (controller.signal.aborted) return
         if (target) {
           const source = list.find((r) => r.id === target && !r.result_seq && r.native_row_id == null)
           setSourceExcerpt(source || null)
         }
-        setRows(list)
+        setSnapshot({cid, rows:list})
         setError('')
         if (
+          list.some(r => r.role === 'dispatch' && r.dispatch && ['queued','running','unknown'].includes(r.dispatch.status)) ||
           list.some(
             (r) =>
               r.result_seq &&
@@ -422,6 +478,7 @@ export function ChildResults({
       const detail: TimelineRevealRequest = {
         id: 'history:' + row.native_row_id,
         rowId: Number(row.native_row_id),
+        answerRow: row.role === 'assistant',
         signal: controller.signal,
         complete: () => { locate() }
       }
@@ -435,16 +492,7 @@ export function ChildResults({
   }, [rows, anchor, target, viewport, historyEmpty, revision])
   return (
     <>
-      {rows
-        .filter((r) => r.dispatch && ['failed', 'unknown'].includes(r.dispatch.status))
-        .map((r) => (
-          <div role="alert" className="my-2 text-sm text-destructive" key={'retry-' + r.id}>
-            {r.dispatch!.error || '任务未完成'}{' '}
-            <button type="button" disabled={pending !== null} onClick={() => void retryDispatch(r)}>
-              重试任务
-            </button>
-          </div>
-        ))}
+      <ChildTurns key={cid} rows={rows} pending={pending} retry={retryDispatch} />
       <NoticeActions rows={rows.filter(r => r.kind === 'assistant_notice')} />
       <ChildFiles rows={rows} viewport={viewport} />
       {rows.map((r) => {
@@ -460,7 +508,7 @@ export function ChildResults({
           )
         return null
       })}
-      {sourceExcerpt && sourceExcerpt.kind !== 'summary' && (
+      {sourceExcerpt && sourceExcerpt.conversation_id === cid && sourceExcerpt.kind !== 'summary' && (
         <article className="my-3 whitespace-pre-wrap" data-pa-record={sourceExcerpt.id}>
           <button className="block text-xs" type="button" onClick={() => setSourceExcerpt(null)}>
             收起原文

@@ -33,6 +33,49 @@ function Transcript({ historyEmpty = false }: { historyEmpty?: boolean }) {
   )
 }
 
+function turn(id: string, status: string, error?: string, error_code?: string) {
+  return {id, conversation_id:'review', request_id:id, role:'dispatch', kind:'message',
+    created_at:'2026-12-18T10:00:00Z', dispatch:{id, text:'原任务 ' + id, target_id:'review',
+      action:'route', status, error, error_code, version:1}}
+}
+
+function showTurns(items: unknown[]) {
+  const request = vi.fn(async () => ({status:200, body:{items, has_more:false, cursor:items.length}}))
+  Object.defineProperty(window, 'personalAgentCloud', {configurable:true, value:{request}})
+  render(<Transcript />)
+  return request
+}
+
+it('keeps a past quota failure in dated history without attaching it to a later answer', async () => {
+  showTurns([turn('old','failed','旧模型额度不足'), turn('now','completed')])
+  const history = await screen.findByRole('button', {name:'查看历史未完成任务（1）'})
+  expect(screen.queryByText(/额度不足/)).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(history)
+  expect(screen.getByText(/原任务 old/)).toBeTruthy()
+  expect(screen.getByText(/旧模型额度不足/)).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('keeps a real new quota error visible even with an earlier failure and status rows', async () => {
+  showTurns([turn('old','failed','旧错误'), turn('now','failed','当前额度不足'),
+    {id:'system', conversation_id:'review', role:'system',kind:'status'}])
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('当前额度不足')
+  expect(alert.textContent).not.toContain('旧错误')
+})
+
+it('explains the FIFO barrier and prevents an unconfirmed retry of an interrupted turn', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const request = showTurns([turn('old','failed','已中断','turn_interrupted'),
+    turn('unknown','unknown','待核对'), turn('new','queued')])
+  expect((await screen.findByRole('status')).textContent).toContain('后续消息正在排队')
+  fireEvent.click(screen.getByRole('button', {name:/查看历史/}))
+  for (const button of screen.getAllByRole('button', {name:'重试任务'})) fireEvent.click(button)
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
 it('opens a dispatched recap by its result ID and follows a citation to the exact record in the original native session', async () => {
   const record = {
     id: 'card-9',
@@ -165,6 +208,7 @@ it('waits for a reconnecting native transcript and handles a late text commit af
   expect(revealed).not.toHaveBeenCalled()
   rerender(<Transcript />)
   await waitFor(() => expect(revealed).toHaveBeenCalledTimes(1))
+  expect((revealed.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ rowId: 49, answerRow: true })
   expect(screen.queryByRole('alert')).toBeNull()
   const part = document.createElement('span')
   part.dataset.nativeRowId = '49'

@@ -25,6 +25,8 @@ node ../../node_modules/vite/bin/vite.js build --outDir ../../dist-xiaotuan
 
 ## 测试
 
+运行完整 UI 套件时还需保留固定上游的语音样例、任务配置与接口定义。参见[完整环境准备和测试补丁](../docs/testing.md#云端模型选择与本机存储)。
+
 使用上述生产构建，在产品根目录执行。可通过 `XT_BROWSER` 指向 Chromium 系浏览器。使用上游安装的 Playwright 和合成接口数据。
 
 ```powershell

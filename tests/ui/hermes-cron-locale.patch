@@ -1,0 +1,19 @@
+--- a/src/plugins/hermes-bots/cron-detail.test.tsx
++++ b/src/plugins/hermes-bots/cron-detail.test.tsx
+@@ -159,5 +159,7 @@
+     // hours in the past is the only visible trace of a scheduler that stopped
+     // ticking, so it must not be promised as an upcoming run.
+-    expect(screen.getByText(/^Overdue since:.*ago$/)).toBeTruthy()
++    // Test labels are English. Intl renders the numeric direction in the host locale.
++    const time = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
++    expect(screen.getByText(`Overdue since: ${time.format(-7, 'hour')}`)).toBeTruthy()
+     expect(screen.queryByText(/^Next:/)).toBeNull()
+     expect(valueOf(routineDetailRows(overdue), 'Overdue since')).toBeTruthy()
+@@ -167,5 +169,6 @@
+     render(<RoutineRow job={upcoming} onOpen={() => undefined} owner={{ name: 'notetaker' }} />)
+ 
+-    expect(screen.getByText(/^Next: in /)).toBeTruthy()
++    expect(screen.getByText(`Next: ${time.format(7, 'hour')}`)).toBeTruthy()
++    expect(screen.queryByText(/^Overdue since:/)).toBeNull()
+     expect(valueOf(routineDetailRows(upcoming), 'Next run')).toBeTruthy()
+     expect(valueOf(routineDetailRows({ ...overdue, enabled: false, state: 'paused' }), 'Overdue since')).toBeUndefined()

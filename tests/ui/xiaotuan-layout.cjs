@@ -16,6 +16,11 @@ function install(mode) {
   document.addEventListener('DOMContentLoaded', () => (document.documentElement.dataset.paEvents = 'online'))
   localStorage.setItem('hermes.locale', 'zh-CN')
   localStorage.setItem('hermes-onboarding-skipped-v1', '1')
+  const modelCase = mode.startsWith('cloud-model')
+  if (modelCase) {
+    window.xtModel = {provider:'xiaotuan-default', model:'deepseek-v4-flash'}
+    window.xtAssignments = []
+  }
   if (mode === 'settings-route') {
     window.xtAccountOpens = 0
     window.xiaotuanOwner = { open: () => { window.xtAccountOpens += 1 } }
@@ -36,6 +41,33 @@ function install(mode) {
       }),
       api: async (p, ...args) => {
         const route = typeof p === 'string' ? p : p?.path
+        if (modelCase) {
+          const path = route.split('?')[0]
+          if (path === '/api/env') return {OPENAI_API_KEY: {
+            is_password:true, advanced:false, category:'provider', description:'OpenAI', managed:true,
+            is_set:true, redacted_value:'••••••••', provider:'openai-api', provider_label:'OpenAI', tools:[], url:null
+          }}
+          if (path === '/api/config') return {agent:{},model:{provider:window.xtModel.provider,default:window.xtModel.model}}
+          if (path === '/api/config/defaults') return {agent:{}}
+          if (path === '/api/config/schema') return {category_order:['model'],fields:{'model.default':{type:'string',category:'model'}}}
+          if (path === '/api/model/auxiliary') return {main:{...window.xtModel},tasks:[]}
+          if (path === '/api/model/moa') return {enabled:false,models:[],presets:{},default_preset:''}
+          if (path === '/api/providers/oauth') return {providers:[]}
+          if (path === '/api/model/options' && window.xtModelUnavailable) throw new Error('模拟云端目录中断')
+          if (path === '/api/model/options') return {...window.xtModel,providers:[
+            {slug:'xiaotuan-default', name:'小团默认', authenticated:true, models:['deepseek-v4-flash']},
+            {slug:'openai-api',name:'OpenAI',authenticated:true,
+              models:['gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra','gpt-6.1-terra','gpt-5.5','gpt-5.4-mini','gpt-4.1-mini']}
+          ]}
+          if (path === '/api/model/info') return {...window.xtModel}
+          if (path === '/api/model/set') {
+            window.xtAssignments.push(p.body)
+            if (window.xtCancel) throw new Error('已取消')
+            window.xtModel = {model:p.body.model,provider:p.body.provider}
+            if (window.xtLoseReply) throw new Error('模拟切换完成后连接中断')
+            return {ok:true,...window.xtModel}
+          }
+        }
         if (mode.startsWith('more') && /^\/api\/(skills|tools|messaging|cron|sessions\/[^/]+\/messages)(\/|\?|$)/.test(route)) {
           window.xtBlockedNative.push(route)
           throw new Error('403 Forbidden')
@@ -199,9 +231,20 @@ function install(mode) {
   }
   window.personalAgentCloud = {
     restrictedRelay: true,
+    nativeManagement: modelCase,
     request: async (url, options = {}) => {
       const u = new URL(url),
         p = u.pathname.replace('/v1/', '')
+      if (mode === 'main-receipt' && p === 'requests' && options.method === 'POST') {
+        const { text, client_request_id } = options.body
+        await new Promise(resolve => { window.xtConfirmSend = resolve })
+        window.xtConfirmSend = null
+        const from = messages.length
+        add(text, [[1, text, '我是小团，你的个人助理。']])
+        for (const row of messages.slice(from)) row.request_id = client_request_id
+        workspace.cursor++
+        return { status: 202, body: {} }
+      }
       if(document.querySelector('.xt-find')&&options.method!=='GET'&&p!=='workspace/open')window.xtSearchMutations.push(p)
       if(mode.startsWith('quota')&&p.startsWith('dispatches/')&&p.endsWith('/retry')){
         const d=messages.at(-1).dispatch
@@ -322,6 +365,9 @@ async function run(b, caseId, scheme = 'light') {
               session_id: 's-1',
               stored_session_id: 's-1',
               title: '下周的产品评审',
+              // The Hermes session remembers its internal transport alias.
+              // The cloud directory owns the user-facing model.
+              ...(caseId.startsWith('cloud-model') ? {model:'deepseek-flash',provider:'custom'} : {}),
               revision: 1,
               execution_generation: 1,
               subscription_id: 'demo',
@@ -373,6 +419,181 @@ async function run(b, caseId, scheme = 'light') {
       await page.evaluate(() => document.fonts.ready)
       await page.waitForTimeout(300)
       await page.screenshot({ path: path.join(out, name + '-' + scheme + '.png') })
+    }
+    if (caseId === 'main-receipt') {
+      const editor = page.locator('[data-slot=composer-rich-input]').first()
+      const prompts = page.locator('[data-main-user-request]').filter({ hasText: '你是谁' })
+      // Each send starts as an optimistic row. A later receipt uses a different
+      // server record id, while its request id must stay the same.
+      for (let i = 1; i <= 2; ++i) {
+        await editor.fill('你是谁')
+        await page.locator('[data-xt-submit=send]:enabled').first().click()
+        await prompts.nth(i - 1).waitFor()
+      }
+      const ids = () => prompts.evaluateAll(nodes => nodes.map(n => n.dataset.mainUserRequest))
+      const before = await ids()
+      assert.equal(new Set(before).size, 2)
+      for (const id of before) {
+        await page.waitForFunction(() => typeof window.xtConfirmSend === 'function')
+        await page.evaluate(() => window.xtConfirmSend())
+        await page.locator('article[data-request-id="' + id + '"][data-status=completed] .pa-session-link').waitFor()
+        assert.deepEqual(await ids(), before)
+        assert.equal(await prompts.locator('.checkpoint-container').count(), 0,
+          'the receipt must replace its optimistic row without creating a checkpoint')
+      }
+      await shot('main-receipt')
+      return
+    }
+    if (caseId === 'cloud-model-settings') {
+      await page.evaluate(()=>{
+        window.xtModel = {provider:'openai-api',model:'gpt-6.2-sol'}
+        location.hash='#/settings?tab=config:model'
+      })
+      const model = page.getByRole('combobox',{name:'模型',exact:true})
+      const apply = page.getByRole('button',{name:'应用',exact:true})
+      const see = text => model.filter({hasText:text}).waitFor({timeout:6500})
+      const changeElsewhere = async id => page.evaluate(id=>{
+        window.xtModel = {provider:'openai-api',model:id}
+        window.dispatchEvent(new Event('visibilitychange'))
+      },id)
+      await see('gpt-6.2-sol')
+      await changeElsewhere('gpt-6-luna')
+      await see('gpt-6-luna')
+      assert.ok(await apply.isDisabled())
+      await model.click()
+      await page.getByRole('option',{name:'gpt-6.3-astra',exact:true}).click()
+      await changeElsewhere('gpt-5.5')
+      await page.getByRole('status').filter({hasText:/gpt-5\.5.*尚未应用/}).waitFor()
+      await see('gpt-6.3-astra')
+      await page.evaluate(()=>{window.xtModelUnavailable=true;window.dispatchEvent(new Event('visibilitychange'))})
+      await page.getByRole('status').filter({hasText:/模型未同步.*重新读取/}).waitFor()
+      assert.equal(await model.count(),0)
+      assert.equal(await apply.count(),0)
+      assert.deepEqual(await page.evaluate(()=>window.xtAssignments),[])
+      await page.evaluate(()=>{window.xtModelUnavailable=false})
+      await page.getByRole('button',{name:'重新读取',exact:true}).click()
+      await see('gpt-6.3-astra')
+      await apply.click()
+      await page.waitForFunction(()=>window.xtAssignments.length===1)
+      await page.getByText(/以下选择尚未应用/).waitFor({state:'hidden'})
+      await see('gpt-6.3-astra')
+      assert.ok(await apply.isDisabled())
+      await changeElsewhere('gpt-6.2-sol')
+      await see('gpt-6.2-sol')
+      await page.keyboard.press('Escape')
+      await page.locator('[data-xt-model-surface=main]').filter({hasText:/6\.2/}).waitFor()
+      assert.deepEqual(await page.evaluate(()=>window.xtAssignments),[
+        {provider:'openai-api',model:'gpt-6.3-astra',scope:'main'}
+      ])
+      return
+    }
+    if (caseId.startsWith('cloud-model')) {
+      const composer = page.getByRole('region',{name:'主会话消息输入'})
+      const picker = composer.getByRole('group',{name:'云端默认模型'}).getByRole('button')
+      const prompt = composer.locator('[data-slot="composer-rich-input"]')
+      const route = composer.getByRole('combobox',{name:'消息去向'})
+      const menu = page.getByRole('menu')
+      const option = id => menu.getByRole('menuitemradio',{name:id,exact:true})
+      await picker.filter({hasText:/deepseek/i}).waitFor()
+      await shot('main-model')
+      await picker.click()
+      assert.equal(await option('deepseek-v4-flash').getAttribute('aria-checked'),'true')
+      await shot('main-model-list')
+      await page.keyboard.press('Escape')
+      await prompt.fill('整理一下下周评审需要的材料。')
+      await route.selectOption('cid-3')
+      await picker.click()
+      const search = menu.getByRole('textbox',{name:'搜索模型或提供方'})
+      await search.fill('6.2')
+      assert.equal(await menu.getByRole('menuitemradio').count(),1)
+      await option('gpt-6.2-sol').click()
+      await picker.filter({hasText:/6\.2/}).waitFor()
+      assert.deepEqual(await page.evaluate(()=>window.xtAssignments),[
+        {scope:'main',provider:'openai-api',model:'gpt-6.2-sol'}
+      ])
+      await picker.click()
+      assert.equal(await option('gpt-6.2-sol').getAttribute('aria-checked'),'true')
+      await page.evaluate(()=>{window.xtCancel=true})
+      await option('gpt-6-luna').click()
+      await page.waitForFunction(()=>window.xtAssignments.length===2)
+      await picker.filter({hasText:/6\.2/}).waitFor()
+      assert.equal(await route.inputValue(),'cid-3')
+      assert.match(await prompt.innerText(),/下周评审/)
+      await shot('main-model-switched')
+      for (const w of [920,720,560]) {
+        await page.setViewportSize({width:w,height:640})
+        await picker.scrollIntoViewIfNeeded()
+        const fits = await composer.evaluate(element=>{
+          const box = element.getBoundingClientRect()
+          const items = ['.pa-cloud-model button','.pa-destination','[data-xt-submit]'].map(s=>element.querySelector(s).getBoundingClientRect())
+          return items.every(r=>r.width>23 && r.left>=box.left-1 && r.right<=box.right+1 && r.bottom<=box.bottom+1 &&
+            items.every(other=>other===r || other.top>=r.bottom-1 || other.bottom<=r.top+1 || other.right<=r.left+1 || other.left>=r.right-1))
+        })
+        assert.ok(fits, 'model, destination and send must fit at '+w)
+        if (w === 560) await shot('main-model-narrow')
+      }
+      await page.setViewportSize({width,height})
+      await page.locator('.pa-session-link').nth(1).click()
+      const child = page.locator('[data-xt-model-surface="child"]:visible')
+      await child.filter({hasText:/6\.2/}).waitFor()
+      assert.equal(await child.count(),1)
+      assert.doesNotMatch(await child.innerText(),/deepseek/i)
+      await child.getByRole('button').click()
+      await option('gpt-6.2-sol').waitFor()
+      assert.equal(await option('gpt-6.2-sol').getAttribute('aria-checked'),'true')
+      assert.equal(await option('deepseek-v4-flash').getAttribute('aria-checked'),'false')
+      await page.keyboard.press('Escape')
+      await page.getByRole('button',{name:'后退',exact:true}).click()
+      await picker.filter({hasText:/6\.2/}).waitFor()
+      assert.equal(await page.evaluate(()=>window.xtAssignments.length),2,'reopen must not write the adapter alias')
+      await picker.click()
+      await menu.getByText('管理模型提供方').click()
+      await page.waitForURL(/settings\?tab=providers&pview=keys/)
+      assert.equal(await page.evaluate(()=>window.xtAssignments.length),2)
+      await page.getByText('云端默认 · gpt-6.2-sol',{exact:true}).waitFor()
+      await page.getByRole('button',{name:'指定模型',exact:true}).click()
+      const field = page.getByLabel('模型 ID',{exact:true})
+      assert.equal(await field.inputValue(),'gpt-6.2-sol')
+      await page.evaluate(()=>{window.xtCancel=false})
+      await field.fill('gpt-6-luna')
+      await page.getByRole('button',{name:'设为云端默认',exact:true}).click()
+      await page.getByText('云端默认 · gpt-6-luna',{exact:true}).waitFor()
+      await page.keyboard.press('Escape')
+      await picker.filter({hasText:/luna/i}).waitFor()
+      assert.equal(await page.evaluate(()=>window.xtAssignments.length),3)
+      assert.match(await prompt.innerText(),/下周评审/)
+      // While this client was in the background a second device changed the default.
+      // A visibility refresh must read the new selection, never write the old one.
+      await page.evaluate(()=>{
+        window.xtModel = {provider:'openai-api',model:'gpt-6.2-sol'}
+        window.dispatchEvent(new Event('visibilitychange'))
+      })
+      await picker.filter({hasText:/6\.2/}).waitFor({timeout:6000})
+      await page.locator('.pa-session-link').nth(1).click()
+      await child.filter({hasText:/6\.2/}).waitFor()
+      await page.evaluate(()=>{
+        window.xtModelUnavailable=true
+        window.dispatchEvent(new Event('visibilitychange'))
+      })
+      await child.getByText('模型未同步',{exact:true}).waitFor({timeout:6000})
+      assert.doesNotMatch(await child.innerText(),/deepseek|gpt/i)
+      await child.getByRole('button').click()
+      const reread=menu.getByText('重新读取',{exact:true})
+      await reread.waitFor()
+      assert.equal(await menu.getByRole('menuitemradio').count(),0)
+      await page.evaluate(()=>{window.xtModelUnavailable=false;window.xtLoseReply=true})
+      await reread.click()
+      await option('gpt-6.2-sol').waitFor()
+      assert.equal(await option('gpt-6.2-sol').getAttribute('aria-checked'),'true')
+      assert.equal(await page.evaluate(()=>window.xtAssignments.length),3)
+      await option('gpt-6-luna').click()
+      await child.filter({hasText:/luna/i}).waitFor()
+      await page.getByRole('button',{name:'后退',exact:true}).click()
+      await picker.filter({hasText:/luna/i}).waitFor()
+      assert.deepEqual(await page.evaluate(()=>window.xtAssignments.slice(3)),
+        [{scope:'main',provider:'openai-api',model:'gpt-6-luna'}], 'apply once, reconcile a lost response by reading')
+      assert.match(await prompt.innerText(),/下周评审/)
+      return
     }
     if (caseId.startsWith('more')) {
       const more = page.getByRole('button',{name:'更多工具',exact:true})
@@ -471,7 +692,9 @@ async function run(b, caseId, scheme = 'light') {
       await page.getByRole('button',{name:'移除文件'}).click()
       await open('产物')
       const report = pane.locator('.xt-report').first()
-      const [download] = await Promise.all([page.waitForEvent('download'), report.getByTitle('下载 产品评审会议纪要.md').click()])
+      const downloadButton = report.getByRole('button', {name:'下载 产品评审会议纪要.md', exact:true})
+      assert.equal(await downloadButton.getAttribute('title'), null)
+      const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()])
       assert.equal(download.suggestedFilename(),'产品评审会议纪要.md')
       assert.equal(fs.readFileSync(await download.path(),'utf8'),'仅供本地验收的会议记录')
       await report.getByText('准备送审').click()
@@ -538,6 +761,22 @@ async function run(b, caseId, scheme = 'light') {
       const jump=async(q,k)=>{await open();await box.fill(q);await hit(k).first().click();await dlg.waitFor({state:'detached'})}
       assert.equal(await trigger.count(),1)
       assert.equal(await page.locator('.xt-sidebar-search').count(),0)
+      assert.equal(await trigger.getAttribute('title'), null)
+      assert.ok((await trigger.getAttribute('aria-keyshortcuts')).includes('Control+k'))
+      // Keyboard input, not a programmatic focus restore after a mouse click.
+      await trigger.focus()
+      await page.keyboard.press('Shift+Tab')
+      await page.keyboard.press('Tab')
+      assert.ok(await trigger.evaluate(el=>el===document.activeElement))
+      const tip = page.getByRole('tooltip').filter({hasText:'搜索 (Ctrl+K)'})
+      await tip.waitFor({timeout:4000})
+      assert.equal(await trigger.getAttribute('aria-describedby'), await tip.getAttribute('id'))
+      await page.keyboard.press('Escape')
+      await tip.waitFor({state:'detached'})
+      assert.ok(await trigger.evaluate(el=>el===document.activeElement))
+      await page.keyboard.press('Enter')
+      await box.waitFor()
+      await shut()
       const pos=await trigger.evaluate(el=>{
         const r=el.getBoundingClientRect(),panel=el.closest('[data-panel-header]').getBoundingClientRect()
         return [panel.right-r.right, r.top]
@@ -617,7 +856,19 @@ async function run(b, caseId, scheme = 'light') {
         assert.equal(await account.count(), 0)
         assert.equal(await page.locator('div.xt-account').innerText(), '小团')
       }
-      await page.getByRole('button', { name: '小团设置', exact: true }).click()
+      const settings = page.getByRole('button', {name:'小团设置', exact:true})
+      assert.equal(await settings.getAttribute('title'), null)
+      // A mouse press intentionally suppresses tips until keyboard navigation resumes.
+      if (caseId === 'settings-route') {
+        await account.focus()
+      } else {
+        await settings.focus()
+        await page.keyboard.press('Shift+Tab')
+      }
+      await page.keyboard.press('Tab')
+      assert.ok(await settings.evaluate(el=>el===document.activeElement))
+      await page.getByRole('tooltip').filter({hasText:'打开设置'}).waitFor({timeout:4000})
+      await page.keyboard.press('Enter')
       await page.getByText('开场标识', { exact: true }).first().waitFor()
       assert.equal(
         await page.evaluate(() => new URLSearchParams(location.hash.split('?')[1]).get('page')),
@@ -797,8 +1048,8 @@ async function run(b, caseId, scheme = 'light') {
     args: ['--disable-background-networking', '--no-first-run', '--disable-sync']
   })
   try {
-    for (const name of (process.env.XT_CASES || 'more,more-dark,more-split,search,search-dark,quota,quota-child,main,nav,settings-route,settings-no-account,layout,new,child,empty').split(',')) {
-      await run(b, name, ['child', 'empty', 'search-dark','more-dark'].includes(name) ? 'dark' : 'light')
+    for (const name of (process.env.XT_CASES || 'cloud-model,cloud-model-dark,cloud-model-settings,more,more-dark,more-split,search,search-dark,quota,quota-child,main,main-receipt,nav,settings-route,settings-no-account,layout,new,child,empty').split(',')) {
+      await run(b, name, ['child', 'empty', 'search-dark','more-dark','cloud-model-dark'].includes(name) ? 'dark' : 'light')
       console.log(name, 'passed')
     }
   } finally {

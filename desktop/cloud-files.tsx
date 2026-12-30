@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, FolderClosed, Globe2, Paperclip, Plus, X } from 'lucide-react'
 import { useStore } from '@nanostores/react'
+import { Tip } from '@/components/ui/tooltip'
 import { textPart } from '@/lib/chat-messages'
 import { sessionTileDelegate } from '@/store/session-states'
 import { api, type Artifact, type Reference, type Citation, type WorkChoice } from './cloud-api'
@@ -50,11 +51,13 @@ export function ReportFile({file, allowedChannels}:{file:Artifact;allowedChannel
     finally { setBusy(false) }
   }
   return <div className="pa-output">
-    <button type="button" disabled={busy} onClick={()=>void save()} title={'下载 '+file.name}>
-      <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
-        strokeLinejoin="round" fill="none" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
-      <span>{file.name}</span><small>{busy ? '校验中' : Math.ceil(file.size/1024)+' KB'}</small>
-    </button>
+    <Tip label={'下载 '+file.name}>
+      <button type="button" disabled={busy} onClick={()=>void save()} aria-label={'下载 '+file.name}>
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
+          strokeLinejoin="round" fill="none" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
+        <span>{file.name}</span><small>{busy ? '校验中' : Math.ceil(file.size/1024)+' KB'}</small>
+      </button>
+    </Tip>
     {options.length>0 && !notice && <details className="pa-propose">
       <summary>准备送审</summary>
       {options.map(opt=><button key={opt.id} type="button" disabled={busy}
@@ -133,14 +136,17 @@ export function useWorkFile(key:string, enabled:boolean, sources:Reference[]=[],
         <button type="button" onClick={remove} aria-label="移除文件"><X size={14} /></button>}
       {!current.id && <small className="pa-work-hint" role="status">{current.error ||
         '本次任务需要的内容将传给云端模型。支持 UTF-8 文本、Markdown 或 CSV，最大 1 MiB。'}</small>}
-    </div> : <button type="button" aria-label="添加任务文件" title="添加文件 · TXT、Markdown、CSV"
-             onClick={()=>ref.current?.click()}>
-      {native ? <><Paperclip size={16} strokeWidth={1.7} aria-hidden="true" />任务文件</> :
-        <Plus size={19} strokeWidth={1.75} aria-hidden="true" />}
-    </button>}
-    {!current && library && <button type="button" onClick={()=>void reuse()} aria-haspopup="dialog" title="使用之前的文件或报告">
-      <FolderClosed size={16} strokeWidth={1.7} aria-hidden="true" />工作区
-    </button>}
+    </div> : <Tip label="添加文件 · TXT、Markdown、CSV">
+      <button type="button" aria-label="添加任务文件" aria-description="支持 TXT、Markdown、CSV" onClick={()=>ref.current?.click()}>
+        {native ? <><Paperclip size={16} strokeWidth={1.7} aria-hidden="true" />任务文件</> :
+          <Plus size={19} strokeWidth={1.75} aria-hidden="true" />}
+      </button>
+    </Tip>}
+    {!current && library && <Tip label="使用之前的文件或报告">
+      <button type="button" onClick={()=>void reuse()} aria-haspopup="dialog" aria-description="使用之前的文件或报告">
+        <FolderClosed size={16} strokeWidth={1.7} aria-hidden="true" />工作区
+      </button>
+    </Tip>}
     {(sources.length>0 || activePin) && <label className="pa-target-choice pa-source-picker">
       <Globe2 size={15} strokeWidth={1.7} aria-hidden="true" />
       <span aria-hidden="true">{source?.label || (activePin ? '重新选择资料' : '公开资料')}</span>

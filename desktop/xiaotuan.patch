@@ -400,7 +400,7 @@
 
          {cloudDirectory ? (
            <CloudSidebar directory={cloudDirectory} cached={sessionByAnyId} query={trimmedQuery}
-@@ -2081,6 +2115,24 @@
+@@ -2081,6 +2115,26 @@
              <ProfileRail />
            </div>
          )}
@@ -416,10 +416,12 @@
 +              <span>小团</span>
 +            </div>
 +          )}
-+          <button type="button" className="xt-settings" onClick={() => navigate(SETTINGS_ROUTE)}
-+            title="打开设置" aria-label="小团设置">
-+            <Settings size={17} strokeWidth={1.7} aria-hidden="true" />
-+          </button>
++          <Tip label="打开设置">
++            <button type="button" className="xt-settings" onClick={() => navigate(SETTINGS_ROUTE)}
++              aria-label="小团设置">
++              <Settings size={17} strokeWidth={1.7} aria-hidden="true" />
++            </button>
++          </Tip>
 +        </div>
 +
        </SidebarContent>
@@ -764,27 +766,30 @@
    const params = new URLSearchParams(search)
 --- a/src/components/pane-shell/tree/renderer/tree-group.tsx
 +++ b/src/components/pane-shell/tree/renderer/tree-group.tsx
-@@ -12,6 +12,9 @@
+@@ -12,6 +12,10 @@
  import { useStore } from '@nanostores/react'
  import { type CSSProperties, Fragment, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 
 +import { Search } from 'lucide-react'
++import { Tip } from '@/components/ui/tooltip'
 +import { restrictedCloudRelay } from '@/app/cloud-relay'
 +import { $workspaceSearch } from '@/app/cloud-search-state'
  import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
  import { TITLEBAR_DRAG_HANDLE_WIDTH, TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
  import { ActionsContextMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
-@@ -615,6 +618,14 @@
+@@ -615,6 +619,16 @@
                          <Codicon name={node.minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
                        </button>
                      )}
 +                    {shown.includes('sessions') && restrictedCloudRelay() && !node.minimized && (
-+                      <button type="button" className="xt-global-search" aria-label="全局搜索"
-+                        aria-haspopup="dialog" aria-keyshortcuts="Control+k Control+Shift+f"
-+                        title="搜索 (Ctrl+K)" onPointerDown={e => e.stopPropagation()}
-+                        onClick={() => $workspaceSearch.set(true)}>
-+                        <Search size={17} strokeWidth={1.7} aria-hidden="true" />
-+                      </button>
++                      <Tip label="搜索 (Ctrl+K)">
++                        <button type="button" className="xt-global-search" aria-label="全局搜索"
++                          aria-haspopup="dialog" aria-keyshortcuts="Control+k Control+Shift+f"
++                          onPointerDown={e => e.stopPropagation()}
++                          onClick={() => $workspaceSearch.set(true)}>
++                          <Search size={17} strokeWidth={1.7} aria-hidden="true" />
++                        </button>
++                      </Tip>
 +                    )}
                      <StripDropCaret groupId={node.id} stripRef={stripRef} />
                    </>

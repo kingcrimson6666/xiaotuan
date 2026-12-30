@@ -1,4 +1,4 @@
-import { AssistantRuntimeProvider, useAuiState, useExternalStoreRuntime } from '@assistant-ui/react'
+import { AssistantRuntimeProvider, type ThreadMessage, useAuiState } from '@assistant-ui/react'
 import { ArrowUpRight, Bell, BookOpen, CalendarCheck2, ChartNoAxesColumn, ChevronDown, GitBranch, MessageSquare, MessagesSquare, ShieldCheck, X } from 'lucide-react'
 import { atom, computed } from 'nanostores'
 import { useStore } from '@nanostores/react'
@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { useLocation, useNavigate } from 'react-router'
 
 import { ChatBar } from '@/app/chat/composer'
+import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import type { WorkChoice } from './cloud-api'
 import { ReportFile, SourceNote, useWorkFile } from './cloud-files'
 import { ComposerScopeProvider, ComposerSurfaceProvider } from '@/app/chat/composer/scope'
@@ -19,7 +20,7 @@ import { UserMessage } from '@/components/assistant-ui/thread/user-message'
 import { Tip } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
-import { toRuntimeMessage } from '@/lib/chat-runtime'
+import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { createComposerAttachmentScope } from '@/store/composer'
 import { $sessionsChangeTick, notifySessionsChanged } from '@/store/live-sync'
 import { $privateMainSessionId } from '@/store/personal-agent-main'
@@ -29,7 +30,8 @@ import { requestScrollToBottom } from '@/store/thread-scroll'
 import { api, CloudError, parseRecap, recapGroups, type RecapEntry, readMainTimeline, type Bindings, type Conversation, type Dispatch, type Payload, type TimelineRow, type Workspace } from './cloud-api'
 import { TIMELINE_REVEAL_EVENT, type TimelineRevealRequest } from '@/components/assistant-ui/thread/timeline-data'
 import { useSearchTarget } from './cloud-search-state'
-import { restrictedCloudRelay } from './cloud-relay'
+import { nativeManagement, restrictedCloudRelay } from './cloud-relay'
+import { CloudModelPicker } from './cloud-model-picker'
 import { $nativeRequests, startNativeRequests } from './cloud-native-requests'
 import { $directory, $directoryRefresh, cancelPendingOpen, CloudDirectoryPage, directoryRoute, openCloudConversation, publishDirectory, resetCloudDirectory } from './cloud-inbox'
 export { parseRecap, readMainTimeline } from './cloud-api'
@@ -252,6 +254,7 @@ type MainActions = {
   snapshot: Snapshot
   rows: Map<string, TimelineRow>
   requests: Map<string, TimelineRow>
+  latestRequest?: string
   routedRequests: Set<string>
   retrySend: (id: string) => void
   mutate: (path: string, payload: Payload) => Promise<boolean>
@@ -351,7 +354,7 @@ function Recap({ dispatch: d }: { dispatch: Dispatch }) {
 }
 
 function DispatchMessage() {
-  const { rows, requests, snapshot, mutate, follow } = useMainActions()
+  const { rows, requests, latestRequest, snapshot, mutate, follow } = useMainActions()
   const messageId = useAuiState(state => state.message.id)
   const row = rows.get(messageId)
   const d = row?.dispatch
@@ -379,15 +382,24 @@ function DispatchMessage() {
   const preview = routed ? d.result_preview || d.result : null
   const recap = !routed && d.action === 'summary' && Boolean(d.result)
   const quiet = d.status === 'completed'
+  const pastFailure = d.status === 'failed' && latestRequest != null && latestRequest !== row.request_id
+  const notice = !quiet && d.status !== 'queued' && d.status !== 'running' && d.error
   return <article data-dispatch-id={d.id} data-request-id={row.request_id} data-status={d.status}
     className={routed ? 'pa-reply pa-routed' : 'pa-reply'}>
     {(routed || !quiet) && <div className="pa-route-heading">
       {routed && d.target_id && <NativeLink preview id={d.target_id} recordId={d.result_id} label={target?.title || '打开二级会话'} />}
-      {!quiet && <span role="status" className="pa-state">{stateNames[d.status] || d.status}</span>}
+      {!quiet && <span role={pastFailure ? undefined : 'status'} className="pa-state">
+        {d.error_code === 'turn_interrupted' && d.status === 'failed' ? '已中断' : stateNames[d.status] || d.status}
+      </span>}
     </div>}
     {!d.result && !preview && d.text && requests.get(row.request_id)?.text !== d.text && <span className="text-xs text-muted-foreground">{d.text}</span>}
     {recap ? <Recap dispatch={d} /> : preview ? <p className="pa-preview">{resultPreview(preview)}</p> : d.result && <AssistantMessage />}
-    {d.error && <p role="alert" className="text-sm text-destructive">{d.error}</p>}
+    {notice && (pastFailure ? <details className="text-xs text-muted-foreground" data-xt-past-error>
+      <summary className="cursor-pointer">查看当时的错误 · <time dateTime={row.created_at}>
+        {new Date(row.created_at).toLocaleString()}
+      </time></summary>
+      <p className="mt-1">{notice}</p>
+    </details> : <p role="alert" className="text-sm text-destructive">{notice}</p>)}
     {row.artifact && <ReportFile file={row.artifact} />}
     {row.citation && <SourceNote source={row.citation} />}
     {!recap && !routed && <Sources ids={d.sources} />}
@@ -411,7 +423,7 @@ function DispatchMessage() {
           { target_id: d.pending_target_id!, confirm: true })}>
           确认在「{conversations.find(c => c.id === d.pending_target_id)?.title || '目标会话'}」续办</button>}
       {['failed', 'unknown'].includes(d.status) && <button className={buttonClass} type="button"
-        onClick={() => d.status === 'unknown' ? edit('retry') : void send(dispatchPath + '/retry', {})}>重试</button>}
+        onClick={() => d.status === 'unknown' || d.error_code === 'turn_interrupted' ? edit('retry') : void send(dispatchPath + '/retry', {})}>重试</button>}
     </fieldset></div>}
     {mode && <form className="flex flex-wrap items-center gap-2" onSubmit={e => {
       e.preventDefault()
@@ -574,15 +586,18 @@ function MainChat({ snapshot, cache, refresh, report }: { snapshot: Snapshot; ca
     void deliverQueued(cache, mainId)
     return true
   }
-  const runtime = useExternalStoreRuntime({
-    messages, convertMessage: toRuntimeMessage, isRunning: false,
+  // A server receipt replaces a local row with a different record id. Reconcile
+  // the full visible chain so retired drafts cannot become alternate branches.
+  const messageRepository = useRuntimeMessageRepository(messages)
+  const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
+    messageRepository, isRunning: false,
     onNew: async message => {
       const text = message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
       await submit(text)
     }
   })
   const actions: MainActions = {
-    snapshot, rows: rowsById, requests, routedRequests,
+    snapshot, rows: rowsById, requests, routedRequests, latestRequest: rows.findLast(r => r.role === 'user')?.request_id,
     retrySend: id => {
       try { outbox.update(id, 'queued'); void deliverQueued(cache, mainId) }
       catch (error) { report(errorText(error)) }
@@ -615,11 +630,13 @@ function MainChat({ snapshot, cache, refresh, report }: { snapshot: Snapshot; ca
       <div data-chat-surface="" data-composer-surface-id={surfaceId} data-composer-target={surfaceId}
         className="pa-chat relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-chat-surface-background)">
         <header className="pa-header"><h1>{title}</h1>
-          {restrictedCloudRelay() && <button type="button" className="pa-policy" aria-label="查看外发审批与活动"
-            onClick={() => navigateToWorkspacePage(navigate, securityPath)} title="查看审批与活动">
-            <ShieldCheck size={15} aria-hidden="true" />
-            <span>{workspace.work_tools ? '外发需逐次批准' : '仅模拟外发'}</span>
-          </button>}
+          {restrictedCloudRelay() && <Tip label="查看审批与活动">
+            <button type="button" className="pa-policy" aria-label="查看外发审批与活动"
+              onClick={() => navigateToWorkspacePage(navigate, securityPath)}>
+              <ShieldCheck size={15} aria-hidden="true" />
+              <span>{workspace.work_tools ? '外发需逐次批准' : '仅模拟外发'}</span>
+            </button>
+          </Tip>}
         </header>
         <CloudSecurityNotice open={() => navigateToWorkspacePage(navigate, securityPath)} />
         <div data-slot="composer-bounds" data-xt-empty={messages.length === 0 || undefined} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -637,6 +654,7 @@ function MainChat({ snapshot, cache, refresh, report }: { snapshot: Snapshot; ca
                 <DestinationPicker choices={active} target={target} onTarget={setTarget}
                   reply={reply ? workspace.conversations.find(c => c.id === reply.target_id)?.title || '原会话' : null}
                   onCancelReply={() => setReply(null)} />
+                {nativeManagement() && <CloudModelPicker mainId={mainId} />}
               </div>} />
           </div>
         </div>

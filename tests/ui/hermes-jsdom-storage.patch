@@ -1,0 +1,50 @@
+--- a/src/store/voice-prefs.test.ts
++++ b/src/store/voice-prefs.test.ts
+@@ -27,5 +27,5 @@
+       vi.resetModules()
+       const prefs = await import('./voice-prefs')
+-      const write = vi.spyOn(localStorage, 'setItem')
++      const write = vi.spyOn(localStorage.setItem === Storage.prototype.setItem ? Storage.prototype : localStorage, 'setItem')
+ 
+       if (fails) {
+@@ -42,4 +42,6 @@
+         expect(prefs.$autoSpeakReplies.get()).toBe(enabled)
+         expect(saveHermesConfig).not.toHaveBeenCalled()
++        expect(write).toHaveBeenCalledWith('hermes.desktop.autoSpeakReplies', String(enabled))
++        expect(write.mock.results.at(-1)?.type).toBe(fails ? 'throw' : 'return')
+         expect(localStorage.getItem('hermes.desktop.autoSpeakReplies')).toBe(fails ? null : String(enabled))
+       } finally {
+@@ -56,5 +58,5 @@
+       vi.resetModules()
+       const prefs = await import('./voice-prefs')
+-      const write = vi.spyOn(localStorage, 'setItem')
++      const write = vi.spyOn(localStorage.setItem === Storage.prototype.setItem ? Storage.prototype : localStorage, 'setItem')
+ 
+       if (fails) {
+@@ -70,4 +72,6 @@
+         prefs.applyAutoSpeakFromConfig({ voice: { auto_tts: !enabled } })
+         expect(prefs.$autoSpeakReplies.get()).toBe(enabled)
++        expect(write).toHaveBeenCalledWith('hermes.desktop.autoSpeakReplies', String(enabled))
++        expect(write.mock.results.at(-1)?.type).toBe(fails ? 'throw' : 'return')
+         expect(localStorage.getItem('hermes.desktop.autoSpeakReplies')).toBe(fails ? null : String(enabled))
+       } finally {
+--- a/src/app/retirement-view.test.tsx
++++ b/src/app/retirement-view.test.tsx
+@@ -26,6 +26,6 @@
+   }
+ 
+-  vi.spyOn(window.localStorage, 'getItem').mockImplementation((key: string) => stored.get(key) ?? original.getItem(key))
+-  vi.spyOn(window.localStorage, 'setItem').mockImplementation((key: string, value: string) => {
++  vi.spyOn(localStorage.getItem === Storage.prototype.getItem ? Storage.prototype : localStorage, 'getItem').mockImplementation((key: string) => stored.get(key) ?? original.getItem(key))
++  vi.spyOn(localStorage.setItem === Storage.prototype.setItem ? Storage.prototype : localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+     stored.set(key, value)
+   })
+--- a/src/store/pending-submissions.test.ts
++++ b/src/store/pending-submissions.test.ts
+@@ -268,5 +268,5 @@
+ 
+   window.localStorage.setItem('hermes.desktop.pendingSubmissions.v1', JSON.stringify({ solo: { old: { id: 'old', text: 'legacy', displayText: '/old' } } }))
+-  const enumerate = vi.spyOn(window.localStorage, 'key')
++  const enumerate = vi.spyOn(localStorage.key === Storage.prototype.key ? Storage.prototype : localStorage, 'key')
+ 
+   try {

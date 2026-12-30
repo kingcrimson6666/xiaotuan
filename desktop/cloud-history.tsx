@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
+import { Tip } from '@/components/ui/tooltip'
 
 export interface HistoryBounds { first: number; index: number; last: number }
 const History = createContext<HistoryBounds | null>(null)
@@ -30,11 +31,15 @@ export function WorkspaceHistory() {
   const range = useContext(History)
   if (!range) return null
   return <div className="xt-history">
-    <button type="button" aria-label="后退" title="后退" disabled={range.index <= range.first} onClick={() => navigate(-1)}>
-      <ArrowLeft size={16} strokeWidth={1.7} />
-    </button>
-    <button type="button" aria-label="前进" title="前进" disabled={range.index >= range.last} onClick={() => navigate(1)}>
-      <ArrowRight size={16} strokeWidth={1.7} />
-    </button>
+    <Tip label="后退">
+      <button type="button" aria-label="后退" disabled={range.index <= range.first} onClick={() => navigate(-1)}>
+        <ArrowLeft size={16} strokeWidth={1.7} />
+      </button>
+    </Tip>
+    <Tip label="前进">
+      <button type="button" aria-label="前进" disabled={range.index >= range.last} onClick={() => navigate(1)}>
+        <ArrowRight size={16} strokeWidth={1.7} />
+      </button>
+    </Tip>
   </div>
 }

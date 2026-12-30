@@ -11,6 +11,7 @@ import { notifyError } from '@/store/notifications'
 import { $gatewayState, sessionPinId } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 import { dismissWorkspaceSearch } from './cloud-search-state'
+import { $cloudWorkspaceId } from './cloud-model-scope'
 import { api, type Bindings, type Conversation, type Workspace } from './cloud-api'
 
 export const directoryRoute = '/personal-agent-directory'
@@ -141,11 +142,13 @@ export function resetCloudDirectory() {
   dismissWorkspaceSearch()
   cancelPendingOpen()
   $directory.set(null)
+  $cloudWorkspaceId.set(undefined)
   $resultAnchor.set(null)
   $openingReads.set(new Map())
 }
 
 export function publishDirectory(workspace: Workspace, bindings: Bindings) {
+  $cloudWorkspaceId.set(workspace.main_id)
   // Older product gateways keep their original native list.
   if (!workspace.recent_ids) return
   const previous = $directory.get()

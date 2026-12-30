@@ -6,6 +6,7 @@ import { ArrowUpRight, Bell, CalendarClock, ChartNoAxesColumn, ChevronRight, Cli
   type LucideIcon } from 'lucide-react'
 import { navigateToWorkspacePage } from '@/app/routes'
 import { Loader } from '@/components/ui/loader'
+import { Tip } from '@/components/ui/tooltip'
 import { api, CloudError, type Workspace } from './cloud-api'
 import { useAssistant } from './cloud-assistant'
 import { stampCN } from './cloud-desk'
@@ -39,8 +40,9 @@ function Row({ icon: Icon, title, note, detail, action, onClick }: {
     {detail && <span className="xt-tool-detail">{detail}</span>}
     {onClick && <ChevronRight aria-hidden="true" size={16} strokeWidth={1.7} />}
   </>
-  return onClick ? <button className="xt-tool-row" type="button" title={action} onClick={onClick}>{body}</button> :
-    <div className="xt-tool-row">{body}</div>
+  return onClick ? <Tip label={action}>
+    <button className="xt-tool-row" type="button" aria-description={action} onClick={onClick}>{body}</button>
+  </Tip> : <div className="xt-tool-row">{body}</div>
 }
 
 function Problem({ children, retry }: { children: ReactNode; retry: () => void }) {
@@ -236,8 +238,10 @@ export default function CloudTools({ name }: { name: ToolName }) {
     <div className="pa-frame">
       <header className="pa-simple-head">
         <h1>{title}</h1>
-        <button type="button" aria-label={'刷新' + title} title="刷新" className="xt-tool-refresh" onClick={retry}>
-          <RefreshCw size={16} strokeWidth={1.7} aria-hidden="true" /></button>
+        <Tip label={'刷新' + title}>
+          <button type="button" aria-label={'刷新' + title} className="xt-tool-refresh" onClick={retry}>
+            <RefreshCw size={16} strokeWidth={1.7} aria-hidden="true" /></button>
+        </Tip>
       </header>
       {!workspace ? <Problem retry={retry}>工作区尚未连接，请稍后重试。</Problem> :
         name === 'cron' ? <Scheduled key={key} go={go} /> :

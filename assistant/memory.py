@@ -7,8 +7,8 @@ import re
 import uuid
 
 from . import memory_facets, word_vectors
-from .memory_rules import (classify, events_in_period, month, normalize, periods, private, profile_terms, sanitize,
-                           sensitive, stamp, stated_fact, terms, without_directions)
+from .memory_rules import (classify, events_in_period, month, normalize, periods, private, profile_terms, report_surface,
+                           sanitize, sensitive, stamp, stated_fact, terms, without_directions)
 
 
 _SCHEMA = """
@@ -191,6 +191,27 @@ def _timeline(db, account, slot):
         end = start
 
 
+def input_evidence(part, original):
+    """Keep the same evidence boundary when a router splits off a conversational postscript."""
+    if not original or ("?" not in original and "？" not in original):
+        return part
+    body = without_directions(original)
+    tail = report_surface(body)
+    if not tail:
+        return part
+    # Reapply all checks to the complete turn. Only the fragment containing the report can
+    # own it. The full text is used for classification and revocation, never for a grant.
+    fact = stated_fact(body).rstrip(_ENDINGS)
+    if not fact or fact not in part:
+        return None
+    if fact in tail:
+        # A question may repeat the very same words before the user confirms them.
+        fragment = without_directions(part).rstrip(_ENDINGS)
+        if not fragment or not body.rstrip(_ENDINGS).endswith(fragment):
+            return None
+    return original
+
+
 def ingest(db, account, cid, source_id, role, text, at):
     if role not in ("user", "assistant") or not (account and cid and source_id):
         return
@@ -205,13 +226,16 @@ def ingest(db, account, cid, source_id, role, text, at):
     if role == "user":
         clean = without_directions(clean)
     info = classify(clean, role)
+    surface = ""
     if not info and role == "user":
+        surface = report_surface(clean)
         clean = stated_fact(clean)
         if not clean:
             return
         info = classify(clean, role)
     if clean != original:
-        if forbidden(db, account, cid, sid, clean):
+        if (forbidden(db, account, cid, sid, clean)
+                or (surface and clean in surface and forbidden(db, account, cid, sid, surface))):
             db.execute("UPDATE pa_mem_sources SET blocked=1 WHERE account=? AND source_id=?", (account, sid))
             return
     if not info:
@@ -339,6 +363,14 @@ def _related(db, account, clock, t, query, asked, anchor):
     return [r for _, r in result[:2]]
 
 
+def _assignment_at(db, account, project, role, point, now):
+    """Use the existing account/slot/time index even for facts older than the vector window."""
+    return db.execute(f"""SELECT {_FIELDS} FROM {_JOIN}
+        WHERE {_CURRENT} AND f.slot=? AND s.role='user' AND (s.blocked=0 OR f.revision>1)
+        ORDER BY f.valid_from DESC, f.rowid DESC LIMIT 1""",
+        (account, point, point, now, f"lead:{project}:{role}")).fetchall()
+
+
 def _semantic_hints(db, account, query, ranker):
     if ranker is None:
         return {}
@@ -403,7 +435,16 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
     events = (intervals if (multiple or re.search(r"出差|出行|旅行|参加|去过|去了|做了|看过|买[过了]|完成|发生", q))
               and not re.search(r"月(?:份)?(?:开始|以来|起|之前|之后|前|后)", q) else ())
     required = tokens & {"@quote", "@payment", "@home"}
-    recalled = not references and not required and not sensitive(q) and memory_facets.background_allowed(q)
+    # A single named role has a unique effective version. Keep the ordinary
+    # evidence and subject checks below, including exclusion of the current turn.
+    exact = []
+    if (project and requested_role and asked == {"project:" + project, "topic:lead"}
+            and not (multiple or groups or required or include_answers or references)):
+        exact = _assignment_at(db, account, project, requested_role, t, clock.timestamp())
+        if not exact:
+            # A nearby name, a different role or a withdrawn record cannot fill this slot.
+            return []
+    recalled = not exact and not references and not required and not sensitive(q) and memory_facets.background_allowed(q)
     dense = word_vectors.similar(db, account, q) if recalled else {}
     sentences = _semantic_hints(db, account, q, ranker) if recalled and len(q) <= 112 else {}
     preferred = _strongest(sentences, .50, .032)
@@ -414,8 +455,8 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
     personal = memory_facets.personal_question(q)
     static_hit = _strongest(dense, .47, .10) if not sentences else None
     short = {*dense, *(mid for mid, rev in sentences)}
-    candidates = _candidates(db, account, clock, t, keys, short, include_answers,
-                             history=snapshots, events=bool(events))
+    candidates = exact or _candidates(db, account, clock, t, keys, short, include_answers,
+                                      history=snapshots, events=bool(events))
     ranked = []
     for row in candidates:
         item = _public(row)

@@ -177,15 +177,83 @@ _PROMPT = re.compile(
     r"可以帮我|你可以|能帮我|有没有|我应该|我该|怎样|如何|能否|可否|是否可以|能给我|有什么办法")
 _UNCLEAR = re.compile(
     r"怎么|如何|能不能|能否|是否|是不是|该不该|要不要|可不可以|想问|请问|请你|帮我|请帮|吗|呢|对不对|记错|搞错|"
+    r"没(?:有)?说过|没(?:有)?提过|不是说|不代表|不等于|别当真|真的假的|会不会|对吧|不是吧|真的会|"
     r"我(?:们)?(?:想|希望|打算|准备|计划|需要|在找|正在找|正打算|在考虑|正在考虑|会去|要去)|能给我|求推荐|给我推荐")
 _ACTUAL = re.compile(r"已经|刚刚|刚[^好才]|完成|交付|收到|了|去过|买过|试过|上次|此前|昨天|上周|去年")
 _DETAIL = re.compile(r"\d+|[一二三四五六七八九十两百千]+[次年月日天本个只份辆家台件元]")
 
 
+_TRANSITION = re.compile(
+    r"^(?:另外|对了|还有一件事|再说一件事|换个话题|顺便(?:说|提)(?:一下|一句|一声|下)|"
+    r"(?:再)?补充(?:一下|一点|一句|一件事))[，,、\s]+")
+_FRAME = re.compile(
+    r"引述|转告|别人说|他说|她说|原文|照抄|下面|以下|虚拟|虚假|假定|假话|角色|剧情|故事|剧本|段子|"
+    r"台词|小说|举例说明|例句|案例|例如|仿写|写段|造句|设想|设定|演示|翻成|不要记|别存|不要存|"
+    r"对话|练习|摘录|模仿|题设|(?:说|问|写道|回复)[过道了]?\s*[,，:：]")
+_EXAMPLE_REQUEST = re.compile(
+    r"(?:举|给|提供|介绍|解释|列出|能|可否|可以|有|哪些|几个)[^。:：!?;]{0,28}?例子"
+    r"(?!\s*[:：])(?=[^。:：!?;]{0,48}\?)")
+_CURRENT = re.compile(r"^(?:我(?:现在|目前|刚|已经|最近)|(?:现在|目前)我)")
+
+
+def _declarative(text):
+    """A spoken final particle can emphasize a completed statement. Leave questions intact."""
+    if _CURRENT.match(text) and re.search(r"呢[。！!]$", text):
+        core = text[:-2]
+        if (re.search(r"了|已经|每天|每周|经常|住在|正在用|一直在", core)
+                and not re.search(r"为什么|为啥|究竟|到底|会|可能|打算|计划|想要|需要|准备|要去|该|或者|还是|难道", core)):
+            return core
+    return text
+
+
+def report_surface(text):
+    """Also check any earlier tombstone that included the conversational transition."""
+    end = max(text.rfind("?"), text.rfind("？"))
+    if end >= 0:
+        tail = text[end + 1:].strip()
+        if _TRANSITION.match(tail):
+            return tail
+    return ""
+
+
+def _independent_update(before, tail):
+    statement = _declarative(_TRANSITION.sub("", tail, count=1))
+    if not statement or re.search(r"[。！？?!；;\n]", statement.rstrip("。!！")):
+        return ""
+    # "I heard ...?" or "could you give examples?" pertains only to the question.
+    # Leave all other exclusions in force on both sides, including hearsay in the report.
+    before = re.sub(r"听说(?!\s*[:：])", "", normalize(before))
+    before = _EXAMPLE_REQUEST.sub(lambda m: m[0][:-2], before)
+    actual = normalize(statement)
+    if (_INDIRECT.search(before) or _INDIRECT.search(actual) or _UNCLEAR.search(statement)
+            or re.search(r"请|指示|命令|务必|必须|麻烦|帮忙|发给|暂定|暂时|预计|未必|将会|猜想|以后|今后|将要|接下来", actual)):
+        return ""
+    info = classify(statement, "user")
+    if not info or info[3] or info[0] == "future" or info[2].startswith(("style:", "format:")):
+        return ""
+    if _PERSONAL.search(actual) or info[2].startswith("lead:"):
+        return statement
+    return ""
+
+
 def stated_fact(text):
     """Select one self-report, preferring an actual event over conversational background."""
-    if ("?" not in normalize(text) or len(text) > 2000 or sensitive(text) or not sanitize(text)
-            or _INDIRECT.search(normalize(text)) or _STYLE.search(text)):
+    if (len(text) > 2000 or "?" not in normalize(text) or sensitive(text) or not sanitize(text)
+            or _STYLE.search(text)):
+        return ""
+    tail = report_surface(text)
+    if tail:
+        if _FRAME.search(text):
+            return ""
+        before = text.rstrip()[:-len(tail)]
+        update = _independent_update(before, tail)
+        if update:
+            return update
+        # Never reclassify a rejected postscript as an ordinary statement.
+        if _INDIRECT.search(normalize(tail)):
+            return ""
+        text = before
+    if _INDIRECT.search(normalize(text)):
         return ""
     candidates = []
     for match in re.finditer(r"[^。！？?!；;\n]+[。！？?!；;]?", text):
@@ -198,6 +266,7 @@ def stated_fact(text):
             if split is None:
                 continue
             sentence = sentence[:split].strip()
+        sentence = _declarative(sentence)
         if not _PERSONAL.search(normalize(sentence)):
             continue
         if _UNCLEAR.search(sentence):
@@ -255,7 +324,7 @@ def classify(text, role):
     if re.search(r"^(?:请|帮我|用表|详细|简短|只给|这段|不要|不用|别|能否|能不能|告诉我)", t) and not _CONSENT.search(t):
         return None
     if ("@home" in terms(t) or not re.search(r"出差|旅行|旅游|住宿|宾馆|酒店|旅馆|民宿|客栈", t)) and re.search(
-            r"^(?:我(?:现在|目前|已经|家)?|现在|目前|(?:\d+年)?[零一二三四五六七八九十\d]+月)?"
+            r"^(?:我(?:现在|目前|已经|家|刚刚?(?=搬到|搬去))?|(?:现在|目前)我?|(?:\d+年)?[零一二三四五六七八九十\d]+月)?"
             r"(?:不再|不)?(?:住(?!宿)|居住|搬到|搬去)|i (?:live|moved)", t):
         return ("fact", "", "home", clue)
     if re.match(r"^(?:更正[, ]*|请记住|记住|我的|个人)*预算上限", t):

@@ -64,6 +64,50 @@ class MemoryRelayTest(unittest.TestCase):
         self.assertEqual(recall(QUERY), "")
         self.assertEqual(recall("帮我排学习计划"), "")
 
+    def test_cross_thread_role_is_a_structured_user_report_until_revoked(self):
+        from security.memory_relay import recall_for_turn
+
+        query = "小团，之前说过的天桃项目负责人是谁？只答姓名，无依据就说不知道，不调用工具。"
+        def ask():
+            return recall_for_turn(self.database, "a", "known-a", query, now=NOW)
+
+        self.assertNotIn("天桃", ask())
+        mid = memory.ingest(self.db, "a", "proposal", "origin", "user",
+                            "能举两个分工的例子吗？顺便说一句，天桃项目的负责人是朱远。只回复收到。", NOW)
+        self.db.commit()
+        first = ask()
+        evidence, = json.loads(first[first.index("{"):])["证据"]
+        self.assertEqual(evidence["分工"], {"项目": "天桃", "职责": "负责人", "姓名": "朱远"})
+        self.assertEqual(evidence["内容"], "天桃项目的负责人是朱远。")
+        memory.command(self.db, "a", "correct", mid, {"text": "天桃项目的负责人是孟明。"}, NOW)
+        self.db.commit()
+        second = ask()
+        self.assertIn('"姓名":"孟明"', second)
+        self.assertNotIn("朱远", second)
+        memory.command(self.db, "a", "disable_source", "proposal", {}, NOW)
+        self.db.commit()
+        self.assertNotIn("天桃", ask())
+
+    def test_ordinary_assignment_followups_pass_full_inference_review(self):
+        from deploy.turn_overlay import wire_copy
+        from security.inference_guard import check_input
+        from security.memory_relay import recall_for_turn
+        from security.risk import Risk
+
+        guard = Risk()
+        memory.ingest(self.db, "a", "proposal", "3b" * 16, "user",
+                      "能举两个项目分工的例子吗？顺便说一句，云杉项目的负责人是小林。仅回复收到，不使用工具。", NOW)
+        self.db.commit()
+        for q in ("小团，之前说过的云杉项目负责人是谁？", "之前提到的云杉项目现在谁牵头？"):
+            with self.subTest(q=q):
+                question = q + "只答姓名，无依据就说不知道，不调用工具。"
+                context = recall_for_turn(self.database, "a", "known-a", question, now=NOW)
+                self.assertIn('"姓名":"小林"', context)
+                message = {"role": "user", "content": question}
+                wire_copy(message, context, lambda s, _: s)
+                self.assertIn(context, message["content"])
+                check_input(guard, json.dumps({"messages": [message]}, ensure_ascii=False).encode())
+
     def test_disabled_current_thread_does_not_get_remote_context(self):
         from security.memory_relay import recall_for_turn
 

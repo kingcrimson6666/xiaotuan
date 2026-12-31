@@ -1,5 +1,34 @@
 """Shared, bounded recall payload for the active turn and model probes."""
 import json
+import re
+
+from . import memory_facets
+from .memory_rules import normalize, sanitize, sensitive
+
+
+def _assignment(fact):
+    """Project already-selected evidence into explicit fields, never promote a loose match."""
+    slot = fact.get("slot", "")
+    if (not slot.startswith("lead:") or fact.get("role") != "user" or fact.get("expires")
+            or any(fact.get(key) for key in ("via", "semantic_only", "ambiguous"))):
+        return None
+    text = fact["text"]
+    if len(text) > 320 or not sanitize(text) or sensitive(text) or re.search(
+            r"假如|如果|计划|建议|候选|拟定|猜|好像|据说|例如|示例|假装|暂定|未核实|会不会|听说|不确定|[?？]", text):
+        return None
+    link = memory_facets.ownership(normalize(text))
+    if not link or link[0] != slot:
+        return None
+    _, label, role = slot.split(":", 2)
+    project = re.search(re.escape(label) + r"(?=\s*项目)", text, re.I)
+    if not project or re.search(r"或|和|与|等人|未定|多人", link[1]):
+        return None
+    # Preserve source spelling. A name can also occur earlier in the project title.
+    name = re.compile(re.escape(link[1]), re.I).search(text, project.end())
+    if not name or not re.fullmatch(r"(?:担任|接手|负责|牵头|对接)?[。！!.,，\s]*", text[name.end():]):
+        return None
+    return {"项目": project[0], "职责": role, "姓名": name[0]}
+
 
 def compose(facts, rules, receipts=(), schedule=None):
     if not facts and not rules and not receipts and schedule is None:
@@ -28,6 +57,14 @@ def compose(facts, rules, receipts=(), schedule=None):
         data["已登记安排"] = schedule
     while len(json.dumps(data,ensure_ascii=False))>2600 and len(rows)>1:
         rows.pop()
+    if rows and not rules and not receipts and schedule is None:
+        links = [_assignment(f) for f in facts[:len(rows)]]
+        if all(links):
+            # Never evict another source in order to repeat a structured field.
+            typed = {**data, "证据": [{**row, "分工": link} for row, link in zip(rows, links)]}
+            if len(json.dumps(typed, ensure_ascii=False)) <= 2600:
+                # A role is data, not a different set of instructions for the model.
+                data = typed
     return ("PA-RECALL-V1 当前用户要求优先。仅在相应场景应用已确认的表达偏好，"
             "简短时最多三句，详细解释时给出原理和例子。配置类建议说明核实日期、当时规模和实时状态是否已核实。"
             "有效的用户自述可据实回答，注明记录时间。对简要方案只给必要步骤。同名歧义先询问，证据不足说明未知。"

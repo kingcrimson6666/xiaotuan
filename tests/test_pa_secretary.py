@@ -21,14 +21,48 @@ class Secretary(unittest.TestCase):
         f.set_time(at(2, "10:00"))
         return f
 
-    def say(self, f, text, thread="工作"):
+    def say(self, f, text, thread="工作", request_id="one"):
         if thread == "main":
-            f.engine.submit("a", "one", f.store.open("a")["main_id"], text, timezone="Asia/Shanghai")
+            f.engine.submit("a", request_id, f.store.open("a")["main_id"], text, timezone="Asia/Shanghai")
         else:
             f.replay(f.send(thread, text))
         f.drain()
         self.assertFalse(f.state()["failed_inputs"])
         return f.state()["items"]
+
+    def test_routing_cannot_change_the_meaning_of_a_postscript(self):
+        from assistant import memory
+
+        fact = "松竹项目的负责人是小向。"
+        msg = "能举两个项目分工的例子吗？顺便说一句，" + fact + "仅回复收到，不使用工具。"
+        for thread in ("main", "项目"):
+            with self.subTest(thread=thread):
+                f = self.fresh()
+                self.assertFalse(self.say(f, msg, thread))
+                f.restart()
+                f.drain()
+                one, = f.state()["memories"]
+                self.assertEqual((one["text"], one["slot"]), (fact, "lead:松竹:负责人"))
+                with f.store.tx() as db:
+                    source = db.execute("SELECT text FROM records WHERE account=? AND id=?",
+                                        ("a", one["source_id"])).fetchone()
+                    self.assertIn(fact, source[0])
+                    self.assertEqual([r["text"] for r in memory.recall(
+                        db, "a", "松竹项目谁负责？", f.now.isoformat())], [fact])
+                f.cmd("forget", one["id"])
+                self.say(f, "换一个问题好吗？另外，" + fact, thread, request_id="two")
+                self.assertFalse(f.state()["memories"])
+
+    def test_partial_router_text_cannot_turn_fiction_or_a_refusal_into_a_fact(self):
+        for prefix in ("这是段小说，能举个例子吗？", "请不要记住，你觉得呢？", "假设我搬家了呢？",
+                       "同事说，天气怎样？", "带着工资单怎么报销？"):
+            with self.subTest(prefix=prefix):
+                f = self.fresh()
+                self.assertFalse(self.say(f, prefix + "另外，我住在扬州。", "main"))
+                f.restart()
+                f.drain()
+                self.assertFalse(f.state()["memories"])
+                self.assertFalse(f.active_triggers())
 
     def test_exact_delivery_once_in_both_intakes(self):
         for thread in ("main", "会议"):

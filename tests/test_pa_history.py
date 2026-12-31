@@ -1,6 +1,7 @@
 """Multi-session grounding, version boundaries, and retrieval exclusions."""
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from assistant import memory
 
@@ -59,6 +60,32 @@ class WorkspaceHistory(unittest.TestCase):
         result = self.ask("八月和十月，云岫项目的负责人分别是谁？")
         self.assertEqual({r["source_id"]: r["periods"] for r in result}, {"first": [1], "second": [2]})
         self.assertEqual(self.ids("云岫项目负责人是谁？"), ["third"])
+
+    def test_single_project_role_uses_timeline_without_scanning_vectors(self):
+        self.put("first", "云岫项目负责人是小季。", "2026-07-01")
+        self.put("other", "云岫项目对接人是小聂。", "2026-08-01")
+        self.put("foreign", "云岫项目负责人是小简。", "2026-10-15", owner="b")
+        current = self.put("next", "云岫项目从十月起由小林负责。", "2026-11-01")
+        with (patch.object(memory.word_vectors, "similar", side_effect=AssertionError("word index")),
+              patch.object(memory, "_semantic_hints", side_effect=AssertionError("sentence index")),
+              patch.object(memory, "_candidates", side_effect=AssertionError("general search"))):
+            self.assertEqual(self.ids("云岫项目负责人是谁？"), ["next"])
+            self.assertEqual(self.ids("云岫项目负责人是谁？", "b"), ["foreign"])
+            self.assertEqual(self.ids("云岫项目的对接人是谁？"), ["other"])
+            self.assertEqual(self.ids("九月云岫项目谁牵头？"), ["first"])
+            self.assertEqual(self.ids("六月云岫项目负责人是谁？"), [])
+            self.assertEqual(self.ids("云岫项目经办人是谁？"), [])
+            self.assertEqual(self.ids("云峰项目负责人是谁？"), [])
+            memory.command(self.db, "a", "correct", current, {"text": "云岫项目从十月起由小罗负责。"}, NOW)
+            self.assertEqual(self.ask("云岫项目现在谁牵头？")[0]["text"], "云岫项目从十月起由小罗负责。")
+            memory.command(self.db, "a", "disable_source", "chatother", {}, NOW)
+            self.assertEqual(self.ids("云岫项目的对接人是谁？"), [])
+            forget = self.put("last", "夜雨项目负责人是罗琴。")
+            memory.command(self.db, "a", "forget", forget, {}, NOW)
+            self.assertEqual(self.ids("夜雨项目负责人是谁？"), [])
+        memory.command(self.db, "a", "disable_source", "chatnext", {}, NOW)
+        self.assertNotIn("next", self.ids("云岫项目负责人是谁？"))
+        self.assertEqual(self.ids("云岫项目负责人是谁？", "b"), ["foreign"])
 
     def test_disabling_source_retires_generated_echoes_only(self):
         self.put("one", "我的滑板收在红茶柜里。", "2026-11-27")
@@ -212,6 +239,85 @@ class WorkspaceHistory(unittest.TestCase):
                                         "我住在苏州，你觉得周末去哪儿好？", "我住在苏州")):
             self.put("echo" + str(index), replay)
         self.assertFalse(self.ask("我住在哪里？"))
+
+    def test_explicit_change_of_topic_after_a_question_is_its_own_report(self):
+        self.put("new", "能举两个露营的例子吗？顺便说一句，我上周在青岛买了蓝色帐篷。")
+        self.put("earlier", "我住在合肥。")
+        self.put("home", "听说周末会下雨，要带伞吗？另外，我住在苏州。", "2026-11-12")
+        self.put("project", "能给我几个例子吗？对了，松竹项目的负责人是小向。")
+        self.put("work", "新手如何乘车？还有一件事，我昨天在杭州补办了公交卡。")
+        self.assertEqual([r["text"] for r in self.ask("我的帐篷是在哪买的？")],
+                         ["我上周在青岛买了蓝色帐篷。"])
+        self.assertEqual(self.ids("现在我住在哪里？"), ["home"])
+        self.assertEqual(self.ids("九月我住在哪里？"), ["earlier"])
+        self.assertEqual(self.ids("松竹项目现在谁牵头？"), ["project"])
+        self.assertEqual(self.ids("上次我在哪补办公交卡？"), ["work"])
+        self.assertNotIn("例子", "".join(r["text"] for r in memory.listing(self.db, "a", NOW)))
+        self.put("move", "公交线路能举个例子吗？补充一下，我刚搬到了无锡。", "2026-11-24")
+        self.assertEqual(self.ids("我住哪里？"), ["move"])
+        self.assertEqual(self.ids("九月我住在哪里？"), ["earlier"])
+
+    def test_repeated_words_in_an_earlier_question_do_not_own_the_report(self):
+        first = "我住在青岛合适吗？"
+        update = "我住在青岛。"
+        whole = first + "另外，" + update + "仅回复收到。"
+        self.assertIsNone(memory.input_evidence(first, whole))
+        self.assertIsNone(memory.input_evidence("仅回复收到。", whole))
+        self.assertIsNone(memory.input_evidence("青岛。", whole))
+        self.assertEqual(memory.input_evidence(update + "仅回复收到。", whole), whole)
+
+    def test_colloquial_update_has_a_clear_ending_and_does_not_absorb_a_question(self):
+        self.put("moved", "地铁怎么坐比较方便？我现在已经搬到苏州了呢。")
+        self.put("set", "能介绍几个例子说明怎么挑吗？顺便说一句，我上周已买了遮阳伞。")
+        self.assertEqual([r["text"] for r in self.ask("我现在住在哪儿？")], ["我现在已经搬到苏州了"])
+        self.assertEqual(self.ids("我上周买了什么伞？"), ["set"])
+        for i, text in enumerate((
+                "地铁怎么坐比较方便？我现在该住在哪里呢。",
+                "能解释一下吗？我现在是不是已经搬到了苏州呢。",
+                "你还记得吗？我现在到底搬到了哪里呢！",
+                "天气如何？我刚搬到了苏州呢？",
+                "你觉得呢？我现在可能已经搬到杭州了呢。",
+                "请举几个例子：房子在哪儿？另外，我上周住在厦门。",
+        )):
+            self.assertIsNone(self.put(f"unclear{i}", text), i)
+
+    def test_transition_does_not_escape_whole_turn_exclusions(self):
+        for i, text in enumerate((
+                "能举个例子吗？另一个例子，我上周买了杯子。",
+                "帮我翻译这段话好吗？顺便说一句，我已经搬到苏州。",
+                "小说里的角色怎么说？对了，我住在扬州。",
+                "如果换工作会怎样？另外，我住在苏州。",
+                "别人说：能举个例子吗？另外，我住在天津。",
+                "小李说，能举两个例子吗？另外，我住在武汉。",
+                "这是个段子，听说了吗？另外，我昨天在成都买了鞋。",
+                "我在写一段对话，你可以帮忙吗？补充一下，我住在扬州。",
+                "上海有雨吗？顺便说一下，我以后必须在上海上班。",
+                "有几个例子吗？另外，我现在预计下个月放假。",
+                "能给我几个例子吗？顺便提一下，我听说我家附近建了机场。",
+                "天气如何？还有一件事，我没说过我住在南京。",
+                "请不要记住这段，能举例吗？对了，我上周去了福州。",
+                "能给我几个例子吗？另外，我住在上海。请不要记住。",
+                "我的工资怎么算？另外，我住在上海。",
+                "能举个例子吗？另外，我昨天有可能去过济南。",
+                "谁可以代为提醒？对了，我明天上午9点开会，提前半小时提醒我。",
+                "能举两个例子吗？另外，我想知道我住在杭州吗？",
+                "能举两个例子吗？顺便说一句，西峡项目负责人暂定为小朱。",
+                "能帮我讲个例子吗？另外，我刚搬到无锡。其实这只是个假设。",
+        )):
+            self.assertIsNone(self.put(str(i), text), i)
+        self.assertFalse(memory.listing(self.db, "a", NOW))
+
+    def test_forgetting_a_postscript_suppresses_rephrased_questions_and_older_tombstones(self):
+        fact = "我上周去池塘边拍了白鹭。"
+        mid = self.put("first", "能举个例子吗？另外，" + fact)
+        self.assertTrue(mid)
+        memory.command(self.db, "a", "forget", mid, {}, NOW)
+        for i, prefix in enumerate(("能给我几个例子吗？对了，", "你有什么建议？还有一件事，", "")):
+            self.assertIsNone(self.put(f"again{i}", prefix + fact))
+        old = self.put("old", "顺便说一句，我在中山公园买了风筝。")
+        memory.command(self.db, "a", "forget", old, {}, NOW)
+        self.assertIsNone(self.put("changed", "听说风很大？顺便说一句，我在中山公园买了风筝。"))
+        self.assertFalse(memory.listing(self.db, "a", NOW))
 
     def test_question_extraction_respects_the_entire_turn(self):
         for i, msg in enumerate(("如果我住在天津。可以怎么上班？", "示例：我现在住合肥。去哪儿买菜？",

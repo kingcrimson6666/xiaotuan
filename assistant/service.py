@@ -138,7 +138,9 @@ class Assistant:
     def _process(self,db,a,row):
         cid,sid,text,at,role = (row[k] for k in ("conversation_id","id","text","created_at","role"))
         if not memory.forbidden(db,a,cid,sid,text):
-            memory.ingest(db,a,cid,sid,role,text,at)
+            candidate = memory.input_evidence(text, row["whole_turn"])
+            if candidate is not None:
+                memory.ingest(db,a,cid,sid,role,candidate,at)
             if row["trusted"] and role=="user":
                 items.ingest(db,a,cid,sid,role,text,at)
                 if row["dispatch_id"]:
@@ -207,8 +209,10 @@ class Assistant:
         now=self.clock().isoformat()
         for a in self.accounts:
             with self.store.tx(True) as db:
-                batch=db.execute("""SELECT r.*,j.trusted FROM pa_input j JOIN records r ON
-                    r.account=j.account AND r.id=j.source WHERE j.account=? AND j.done=0
+                batch=db.execute("""SELECT r.*,j.trusted,q.text whole_turn FROM pa_input j JOIN records r ON
+                    r.account=j.account AND r.id=j.source LEFT JOIN requests q ON q.account=r.account
+                    AND q.id=r.request_id AND r.role='user' AND r.dispatch_id IS NOT NULL AND q.text<>r.text
+                    WHERE j.account=? AND j.done=0
                     ORDER BY j.trusted DESC,j.seq LIMIT 16""",(a,)).fetchall()
                 for row in batch:
                     db.execute("SAVEPOINT pa_step")

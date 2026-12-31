@@ -24,7 +24,7 @@ CONTEXT_PREFIX = "PA-RECALL-V1 "
 
 
 def recall_for_turn(database, account, session_id, query, *, now=None, ranker=None):
-    from assistant import agenda, items, memory
+    from assistant import agenda, items, meetings, memory
     from assistant.context import compose
     from native_sync import bound_conversation
 
@@ -46,9 +46,11 @@ def recall_for_turn(database, account, session_id, query, *, now=None, ranker=No
                 return ""
             version = memory.epoch(db, account)
             schedule = agenda.upcoming(db, account, query, now)
-            facts = [] if schedule is not None else memory.recall(
-                db, account, query, now, ranker=ranker, exclude_cid=bound)
             receipts = [] if schedule is not None else items.receipts(db, account, bound, query, now)
+            # A previous message can contain times that this very edit supersedes.
+            ledger_only = schedule is not None or meetings.is_named_edit(query)
+            facts = [] if ledger_only else memory.recall(
+                db, account, query, now, ranker=ranker, exclude_cid=bound)
             context = compose(facts, items.constraints(db, account, now, query), receipts, schedule)
             db.rollback()
             if memory.epoch(db, account) != version:

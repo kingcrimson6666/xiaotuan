@@ -97,7 +97,7 @@ _AGGREGATE = re.compile(r"一共|合计|总共|总计|总数|总量|总额|加�
                         r"过(?:几|多少)|(?:几|多少)(?:个|种|家|场|回|次|门|顿|趟|位|项|段|座|部|届)|"
                         r"最多|最少|比.{1,30}(?:多|少|高|低|大|小)|[和与及].{1,16}(?:几|多少|分别)")
 _OCCURRED = re.compile(r"(?:买|购入|购买|读|看|借|收到|送|领|租|交|完成|参加|办|拍|卖|售出|用|换|开|做|"
-                       r"制作|整理|看望|到访|入手|领养|收养|预订|收藏|组装|获得|试|养|去)"
+                       r"制作|整理|看望|到访|入手|领养|收养|预订|收藏|组装|获得|试|养|去|参与|出席|参会)"
                        r"(?:过|到|完|好|了)|购入|售出|收到了?|已(?:经)?完成|刚(?:刚)?完成")
 _POSSESSION = re.compile(r"我(?:家|现在|目前|手头|手上|自己|名下)?(?:还|已经|共)?(?:有|持有|拥有|养着|收藏了)")
 _PLANNED = re.compile(r"想要?|考虑|打算|计划|准备|拟|将要|下周|可能|假设|没(?:有)?|还没|从未|不曾|未曾")
@@ -133,14 +133,122 @@ def project(text):
     return name if 2 <= len(name) <= 8 and name not in _GENERIC_PROJECTS else ""
 
 
-def requested_role(text):
-    if re.search("对接人|接口人|联系人|谁对接", text):
-        return "对接人"
-    if "经办人" in text:
-        return "经办人"
-    if re.search("负责人|牵头人?|项目经理|谁(?:在)?负责|谁在管", text):
-        return "负责人"
-    return None
+# A predicate immediately before the label belongs to the report, not the name.
+# Only normalize retrieval evidence here. Edits to reminders have their own binding rules.
+_EVENT_SUBJECT = re.compile(
+    r"(?:有哪些|参加|参与|出席|去过|去了|参会|提起|提到|谈到|讨论|聊过|聊了|说过|说了|提过|开过|开了)"
+    r"(?:了|过)?(?:(?:几|多少|哪几|[一二三四五六七八九十两]+)(?:次|场|回|个)|哪些)?"
+    r"(?:的|关于)?(?P<subject>[\u3400-\u9fff]{2,8})\s*项目(?!经理)")
+_ROLE = re.compile(
+    r"(?P<对接人>对接人|接口人|联系人|谁(?:来|在)?对接)|"
+    r"(?P<经办人>经办人|谁(?:来|在)?经办)|"
+    r"(?P<负责人>负责人|牵头人?|项目经理|主理人|谁(?:来|在)?负责|谁在管)")
+
+
+def mentioned_project(text):
+    """Extract an explicit event subject without granting permission to change that project."""
+    if "项目" not in text:
+        return ""
+    if match := _EVENT_SUBJECT.search(text):
+        label = match["subject"]
+        if label not in _GENERIC_PROJECTS and "项目" not in text[:match.start()]:
+            return label
+    return project(re.sub(r"^(?:小团[,!、 ]*)?(?:请)?帮忙(?:查一下|看看|查查)?", "", text, count=1))
+
+
+def requested_roles(text):
+    """Keep each named responsibility once, in question order."""
+    return tuple(dict.fromkeys(m.lastgroup for m in _ROLE.finditer(text)))
+
+
+def role_pairs(text, roles):
+    """Bind named lists to their own roles. A shared role may follow a list of projects."""
+    if not roles or len(re.findall(r"项目(?!经理)", text)) < 2:
+        return ()
+    # A greeting or date before the first project is not itself a list item.
+    boundary = text.index("项目") + 2
+    parts = re.split(r"(?:以及|[、,;和与及])\s*(?=[\w-]{2,12}\s*项目(?!经理))", text[boundary:])
+    parts[0] = text[:boundary] + parts[0]
+    if not 2 <= len(parts) <= 4:
+        return None
+    result, pending = [], []
+    for part in parts:
+        name = mentioned_project(part)
+        if not name or len(re.findall(r"项目(?!经理)", part)) != 1:
+            return None
+        pending.append(name)
+        if bound := requested_roles(part):
+            result.extend((label, role) for label in pending for role in bound)
+            pending.clear()
+    return None if pending else tuple(dict.fromkeys(result))
+
+
+_MEETING_KIND = re.compile(r"(?:评审|评议|审查|复盘|讨论|沟通|协调|启动|总结|例|周|晨|站|汇报|分享|答辩|研讨|交流)会|会议|开会|参会")
+_ACTIVITY = re.compile(_MEETING_KIND.pattern + r"|讲座|研讨班|培训班?|课程|工作坊|论坛|沙龙|峰会|展览|展会")
+_GENERAL_MEETING = ("会议", "开会", "参会")
+_ATTEND = re.compile(r"参加|出席|参与|到场|去过|去了|参会|开了|开过")
+_OWN_ATTENDANCE = re.compile(
+    r"(?:^|[、\s]|会议?|时)(?:其实|最近|之前)?我(?:们|本人|自己)?"
+    r"(?:(?:和|与|跟)[\w·]{1,8}?(?:一起|一同))?"
+    r"(?:最近|此前|上午|下午|中午|晚上|刚刚?|亲自|还|又|也|曾经?|如期|线上|线下|在线|已(?:经)?){0,3}"
+    r"(?:[在于][\w·]{0,10}?)?(?:(?:参加|出席|参与|去|开)(?:了|过|完)|已(?:经)?(?:参加|出席|参与|参会)|参会了|"
+    r"(?:参加|出席|参与)的(?=.{1,40}(?:学过|学了|学到|听到|听了|完成了|结识了)))")
+_UNCONFIRMED = re.compile(
+    r"取消|作废|撤销|改期|推迟|没|不曾|未曾|未(?:能|去|参加|出席|参与|到场)|缺席|并非|不是我|"
+    r"可能|好像|假设|如果|原计划|本来|准备(?:去|参加|参与|出席)|打算|计划(?:去|参加|参与|出席)|"
+    r"转述|听说|例如|举例|[「」“”\"]")
+
+
+def names_meeting(text):
+    return bool(_MEETING_KIND.search(text))
+
+
+def attendance_request(query, by_record):
+    """Recognize history questions, independently of agenda lookups and reminder commands."""
+    # A meeting may merely anchor a different question, e.g. how long a
+    # project had already been running when the meeting took place.
+    if (not multiple(query) or not re.search(r"(?:几|多少)(?:次|场|回|天)|哪些|哪几|一共多少|总共多少", query)
+            or re.search(r"(?:会|会议)(?:的?时候|时|前|后)[,，\s]*(?:我|已经|项目)", query)):
+        return None
+    kinds = tuple(dict.fromkeys(_ACTIVITY.findall(_CALENDAR.sub(" ", query))))
+    if not kinds or not any(_MEETING_KIND.fullmatch(k) for k in kinds):
+        return None
+    if not by_record and (not _ATTEND.search(query) or _PLANNED.search(query) or _NEGATED.search(query)):
+        return None
+    if re.search(r"我(?:的)?(?:同事|朋友|领导|同学)|[他她]参加|[他她]出席|谁参加|谁出席", query):
+        return None
+    return kinds
+
+
+def event_dates(text):
+    """Normalize written dates only in event evidence. Keep the original quote unchanged."""
+    text = re.sub(r"(?<=\d)\s+(?=[年月日号])|(?<=[年月])\s+(?=\d)", "", text)
+    return re.sub(r"(?<!\d)(\d{1,2}月)(\d{1,2}[日号])\s*([和与及、])\s*(\d{1,2}[日号])",
+                  r"\1\2\3\1\4", text)
+
+
+def meeting_evidence(text, kinds, by_record, asked):
+    """Bind an attendance report to its own clause, project, actor and type of event."""
+    if not by_record and _UNCONFIRMED.search(text):
+        return False
+    subjects = {s[8:] for s in asked if s.startswith("project:")}
+    for part in re.split(r"[,。!;?：:\n]", text):
+        if not any(_MEETING_KIND.search(part) if kind in _GENERAL_MEETING else kind in part for kind in kinds):
+            continue
+        if subjects and mentioned_project(part) not in subjects:
+            continue
+        if "topic:client" in asked and not _GROUPS["client"].search(part):
+            continue
+        if not by_record and re.search(r"(?:同事|朋友|老板|领导|主管|[他她])(?:说|曾经|也|都|亲自)?(?:参加|出席|参与|去过|开了)", part):
+            continue
+        if by_record or _OWN_ATTENDANCE.search(_CALENDAR.sub("", part).replace(" ", "")):
+            return True
+    return False
+
+
+def dated_meeting_key(text):
+    """The caller has resolved the single explicit day. Keep the remaining wording and time."""
+    return _CALENDAR.sub("<day>", text).rstrip("。.! ")
 
 
 def ownership(text):
@@ -209,9 +317,13 @@ def facets(text):
     tags.update("city:" + city for alias, city in _ALIASES.items() if alias in text)
     description = re.sub(r"^(?:你好[, ]*)?小团(?:啊|呀)?[,!、\s]+", "", text)
     tags.update("person:" + p[0] for p in _PERSON.finditer(description) if p[0] not in ("小时", "小结", "老师"))
-    label = project(text)
+    label = mentioned_project(text)
     if label:
         tags.add("project:" + label)
+        if requested_roles(text):
+            tags.add("topic:lead")
+        if "联系人" in text and not _GROUPS["contact"].search(text.replace("联系人", "")):
+            tags.discard("topic:contact")
     owner = ownership(text)
     if owner:
         tags.add("person:" + owner[1])

@@ -56,6 +56,8 @@ def compose(facts, rules, receipts=(), schedule=None):
             category="按含义找到的候选资料，需核对具体细节"
         rows.append({"依据":f["source_id"],"核实时间":f.get("verified_at") or f["at"],
                      "类别":category,"内容":f["text"][:320],"需澄清":bool(f.get("ambiguous"))})
+        if f.get("meeting_day"):
+            rows[-1]["参会日期"] = f["meeting_day"]
         if f.get("periods"):
             rows[-1]["对应提问中的第几个时段"] = f["periods"]
         if f.get("follows"):

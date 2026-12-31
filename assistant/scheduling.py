@@ -188,7 +188,7 @@ def timing(text, now, *, fallback_zone=None):
     """Return due, trigger, original local day and relative lead rule."""
     now = now.astimezone(zone_for(text, fallback=fallback_zone))
     verb = NOTIFY.search(text)
-    lead = re.search("提前(?!到)", text)
+    lead = re.search(r"提前(?!到)|会前(?=\s*[零一二两三四五六七八九十半\d])", text)
     found = clocks(text)
     if lead:
         due, trigger, day, rule = _lead(text, now, lead.start())

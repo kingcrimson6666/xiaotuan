@@ -39,6 +39,10 @@ def initialize(db):
         "CREATE INDEX IF NOT EXISTS pa_item_due ON pa_items(account,wake) WHERE wake IS NOT NULL",
         "CREATE TABLE IF NOT EXISTS pa_retry(account TEXT,id TEXT,due REAL,PRIMARY KEY(account,id))",
         "CREATE INDEX IF NOT EXISTS pa_retry_due ON pa_retry(account,due)",
+        # Only the latest edit of a given appointment needs a short-lived receipt.
+        "CREATE TABLE IF NOT EXISTS pa_meeting_ack(account TEXT,source TEXT,block TEXT,"
+        " cancelled INTEGER,expires REAL,PRIMARY KEY(account,block))",
+        "CREATE INDEX IF NOT EXISTS pa_ack_expiry ON pa_meeting_ack(account,expires)",
         "CREATE TABLE IF NOT EXISTS pa_item_seen(account TEXT,source TEXT,PRIMARY KEY(account,source))",
         "CREATE TABLE IF NOT EXISTS pa_item_origin(account TEXT,cid TEXT,source TEXT,PRIMARY KEY(account,cid,source))",
         "CREATE TABLE IF NOT EXISTS pa_item_edges(account TEXT,source TEXT,id TEXT,PRIMARY KEY(account,source,id))",
@@ -141,10 +145,29 @@ def constraints(db, account, now, query):
             and instant(item["created_at"]) <= now]
 
 
+def _edit_receipt(db, account, source, now):
+    # During a rolling update the reader may briefly precede the schema writer.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_meeting_ack'").fetchone():
+        return None
+    ack = db.execute("""SELECT a.cancelled,w.start FROM pa_meeting_ack a
+        LEFT JOIN pa_item_window w ON w.account=a.account AND w.source=a.block
+        WHERE a.account=? AND a.source=? AND a.expires>?""",
+                     (account, source, instant(now).timestamp())).fetchall()
+    if len(ack) != 1:
+        return None
+    cancelled, start = ack[0]
+    if cancelled and start is None:
+        return {"状态": "小团日程中的会议已取消"}
+    if not cancelled and start is not None:
+        return {"状态": "小团日程中的会议已改期", "开会": iso(datetime.fromtimestamp(start, instant(now).tzinfo))}
+    return None
+
+
 def receipts(db, account, cid, query, now):
     """Only the latest matching, trusted user turn may report the live scheduler status."""
     from .memory import forbidden
-    if (not (reminder_intent.requested(query) or reminder_intent.control(query) or "跟进" in query)
+    edit = meetings.is_named_edit(query)
+    if (not (edit or reminder_intent.requested(query) or reminder_intent.control(query) or "跟进" in query)
             or not sanitize(query) or UNTRUSTED.search(query)):
         return []
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_input'").fetchone():
@@ -166,10 +189,18 @@ def receipts(db, account, cid, query, now):
     if row["done"] != 1:
         return missing
     result = []
+    if edit:
+        ack = _edit_receipt(db, account, row["id"], now)
+        if not ack:
+            return [{"状态": "未核实本次会议变更，请确认项目、原日期和时间，勿声称已改动"}]
+        if "开会" not in ack:
+            # A cancellation supersedes the old event time and every linked trigger.
+            return [ack]
+        result.append(ack)
     for entry in db.execute("""SELECT i.body FROM pa_item_edges e JOIN pa_items i USING(account,id)
             WHERE e.account=? AND e.source=? ORDER BY i.rowid LIMIT 4""", (account, row["id"])):
         item = json.loads(entry[0])
-        if _expired(item, instant(now)):
+        if _expired(item, instant(now)) or (edit and not item.get("meeting")):
             continue
         status = item["status"]
         confirmed = status in LIVE and item["remind_at"]
@@ -189,6 +220,13 @@ def forget(db, account, source_id, now=None):
         db.execute("DELETE FROM pa_retry WHERE account=? AND id=?", (account, row[0]))
         db.execute("DELETE FROM pa_item_prompt WHERE account=? AND id=?", (account, row[0]))
         db.execute("DELETE FROM pa_item_edges WHERE account=? AND id=?", (account, row[0]))
+    db.execute("""DELETE FROM pa_meeting_ack WHERE account=? AND
+                  (block=? OR source=? OR block IN (SELECT block FROM pa_window_origin WHERE account=? AND source=?))""",
+               (account, source_id, source_id, account, source_id))
+    # A later gap must never revive an event whose change of time was revoked.
+    db.execute("""DELETE FROM pa_item_signal WHERE account=? AND tag='event' AND source IN
+                  (SELECT block FROM pa_window_origin WHERE account=? AND source=?)""",
+               (account, account, source_id))
     for table in ("pa_item_busy", "pa_item_decline", "pa_item_clue", "pa_item_signal"):
         db.execute(f"DELETE FROM {table} WHERE account=? AND source=?", (account, source_id))
     if availability.forget(db, account, source_id) or ids:
@@ -462,6 +500,8 @@ def _opportunity(db, account, cid, source, text, now, rows):
         return
     item = _new(account, cid, source, now, change["title"], "opportunity")
     item.update(change)
+    event, missing = item["sources"]
+    item["sources"] = [*availability.references(db, account, event), missing]
     _save(db, account, item, now, f"{item['gap']}。需要整理内部清单吗？不会发送或预订。", source)
     db.executemany("INSERT OR IGNORE INTO pa_item_edges VALUES(?,?,?)",
                    [(account, ref, item["id"]) for ref in item["sources"]])
@@ -471,7 +511,7 @@ def _meeting_request(db, account, cid, source, text, now):
     parts = meetings.parse(text, now)
     for index, part in enumerate(parts):
         item = _new(account, cid, source, now, part["title"][:180], index)
-        item.update(part, project=_project(text))
+        item.update(part, project=meetings.project_label(text) or _project(text))
         item["request_key"] = _key(account, cid, text)
         item.update(status="active" if item["remind_at"] else "needs_time", scope=["remind"],
                     timezone=str(zone_for(text)) if part["meeting"]["start"] else "待确认")
@@ -483,20 +523,69 @@ def _meeting_request(db, account, cid, source, text, now):
     return bool(parts)
 
 
+def _move_offer(db, account, rows, original, source, now, span):
+    """Update the matching offer only. Neither a move nor a cancellation creates an alert."""
+    if span:
+        db.execute("""UPDATE pa_item_signal SET due=?,at=? WHERE account=? AND tag='event'
+                      AND source=? AND at<=?""",
+                   (iso(span[0]), now.timestamp(), account, original, now.timestamp()))
+    else:
+        db.execute("""DELETE FROM pa_item_signal WHERE account=? AND subject IN
+                      (SELECT subject FROM pa_item_signal WHERE account=? AND tag='event' AND source=?)""",
+                   (account, account, original))
+    for item in rows:
+        if (item["kind"] != "proposal" or not item.get("topic", "").startswith("prepare:")
+                or original not in item.get("sources", [])):
+            continue
+        if not span:
+            item.update(status="stopped", scope=[], remind_at=None)
+            reason = "会议已取消，撤回准备建议"
+        else:
+            stop = min(instant(item["created_at"]) + timedelta(days=14), instant(span[0]))
+            if item["status"] != "pending":
+                stop = min(stop, instant(item["expires_at"]))
+            item["expires_at"] = iso(stop)
+            reason = f"会议已改期至{instant(span[0]):%m月%d日 %H:%M}，{item['gap']}"
+        _save(db, account, item, now, reason, source)
+
+
 def _meeting_update(db, account, cid, source, text, now, rows):
-    named = _project(re.sub(r"^(?:请|帮我)?(?:取消|把|将)", "", text))
-    update = meetings.update(text, now, rows, cid, named)
-    if not update:
+    if not meetings.is_edit(text):
         return False
-    targets, span = update
-    original = targets[0]["source_id"]
+    reserve = None
+    named_edit = meetings.is_named_edit(text)
+    if named_edit:
+        update = meetings.named_edit(db, account, text, now)
+        if not update:
+            # An ambiguous edit must not fall through to a generic task or proposal.
+            return True
+        original, change = update
+        targets = [r for r in rows if r.get("meeting") and r["source_id"] == original]
+        span = None
+        if change:
+            start, end, seconds = change
+            reserve = end.timestamp() if end else start.timestamp() + seconds
+            if not end and any(r["meeting"].get("end") for r in targets):
+                end = datetime.fromtimestamp(reserve, start.tzinfo)
+            span = start, end
+    else:
+        named = _project(re.sub(r"^(?:请|帮我)?(?:取消|把|将)", "", text))
+        update = meetings.update(text, now, rows, cid, named)
+        if not update:
+            return False
+        targets, span = update
+        original = targets[0]["source_id"]
     db.execute("DELETE FROM pa_item_window WHERE account=? AND source=?", (account, original))
     if span:
         availability.link(db, account, original, (source,))
-        db.execute("INSERT INTO pa_item_window VALUES(?,?,?,?)",
-                   (account, original, span[0].timestamp(), (span[1] or span[0] + timedelta(hours=1)).timestamp()))
+        stop = reserve or (span[1] or span[0] + timedelta(hours=1)).timestamp()
+        db.execute("INSERT INTO pa_item_window VALUES(?,?,?,?)", (account, original, span[0].timestamp(), stop))
     else:
         db.execute("DELETE FROM pa_window_origin WHERE account=? AND block=?", (account, original))
+    if named_edit:
+        db.execute("INSERT OR REPLACE INTO pa_meeting_ack VALUES(?,?,?,?,?)",
+                   (account, source, original, int(span is None), now.timestamp() + 300))
+    _move_offer(db, account, rows, original, source, now, span)
     _replan(db, account, now)
     for item in targets:
         if not span:
@@ -576,6 +665,7 @@ def _create(db, account, cid, source, text, now):
             meeting = meetings.before(text, now, due)
             if meeting:
                 item["meeting"] = meeting
+                item["project"] = meetings.project_label(text) or item["project"]
         if goal:
             item.update(kind="goal")
             months = re.search("(" + NUMBER + ")个月", text)
@@ -780,6 +870,8 @@ def ingest(db, account, cid, source_id, role, text, at):
         if meetings.block(db, account, source_id, text, now):
             _replan(db, account, now)
     elif not (requested or re.search(r"帮我跟进|答应|承诺|问我", text)):
+        if not meetings.passive_report(text):
+            return
         _opportunity(db, account, cid, source_id, text, now, rows)
         protected = {r["source_id"] for r in rows if r.get("meeting")}
         if availability.observe(db, account, source_id, text, now, protected):
@@ -910,6 +1002,7 @@ def tick(db, account, now, blocked_cids=()):
     """A due occurrence and its in-app result must be committed atomically by the caller."""
     now = instant(now)
     blocked = frozenset(blocked_cids)
+    db.execute("DELETE FROM pa_meeting_ack WHERE account=? AND expires<=?", (account, now.timestamp()))
     rules = _policy(db, account)
     cursor = db.execute("SELECT body FROM pa_items WHERE account=? AND wake<=? ORDER BY wake,id",
                         (account, now.timestamp()))

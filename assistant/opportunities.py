@@ -10,9 +10,9 @@ _MEETING = re.compile(r"评审会?|例会|会议|开会|沟通会|复盘会|讨�
 _DEADLINE = re.compile(r"截止|交稿|交付|提交|上线|验收|发布|要交|要发")
 _TRIP = re.compile(r"出差|出行|旅行|旅游")
 _MISSING = re.compile(r"尚未|还没|没定|没准备|没齐|没到|没订|没买|没确认|未订|未定|未齐|未到|还缺|缺少|待确认|卡住|没有着落")
-_RESOLVED = re.compile(r"已(?:经)?(?:收到|确认|解决|准备好|落实|定好|买好|订好|备齐|齐了|办妥|完成)|已到齐|都齐了")
+_RESOLVED = re.compile(r"已(?:经)?(?:收到|确认|解决|准备好|落实|定好|买好|订好|备齐|齐了|办妥|完成)|已到齐|都齐了|准备好了|备齐了|定好了|已齐全")
 _DECLINE = re.compile(r"取消|撤销|不用|别再|不需要|不要|算了|作废|不去了")
-_IGNORED = re.compile(r"[?？]|假设|可能|考虑|或许|也许|怎么|如何|哪天|听说|别人|说不定|万一")
+_IGNORED = re.compile(r"[?？]|假设|可能|考虑|或许|也许|怎么|如何|哪天|听说|别人|说不定|万一|如果|还没准备好就|准备好了就|备齐了就|了吗")
 _MATERIALS = {
     "议程": "议程|日程表|议题",
     "材料": "材料|资料|数据|文档|演示稿|幻灯片|附件|清单|文件",
@@ -32,7 +32,7 @@ def initialize(db):
 
 
 def _subject(text):
-    project = memory_facets.project(text)
+    project = memory_facets.mentioned_project(text)
     if project:
         return "project:" + project
     cities = {k for k in memory_facets.facets(text) if k.startswith("city:")}
@@ -59,7 +59,7 @@ def _event(text, subject, now):
 
 def observe(db, account, source, text, now, rows, rules):
     """Return a change request only; signal storage and proposal creation share one transaction."""
-    if sensitive(text) or _IGNORED.search(text):
+    if sensitive(text) or _IGNORED.search(text) or text.count("项目") > 1:
         return None
     subject = _subject(text)
     if not subject:

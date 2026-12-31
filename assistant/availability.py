@@ -2,14 +2,14 @@
 import re
 from datetime import timedelta
 
-from . import memory_facets
+from . import memory_facets, meetings
 from .memory_rules import normalize
 from .scheduling import WEEKDAY, clock_value, clocks, day_of, duration, instant, wall, zone_for
 
-_BUSY = re.compile(r"没空|抽不开身|不在|占用|出差|开会|会议|有会|评审会|面试|答辩|会面|约见|有约|培训|上课|看诊|就诊|航班")
+_BUSY = re.compile(meetings.EVENT.pattern + r"|没空|抽不开身|不在|占用|出差|会面|约见|有约|培训|上课|看诊|就诊|航班")
 _IGNORE = re.compile(r"不出差|不用|没会|没有会|不开会|有空|是否|可能|如果|假设|打算|准备开会|计划开会|别人|[他她]要|[?？]|吗")
 _CANCEL = re.compile(r"取消|撤销|不去了|不用开会")
-_MOVE = re.compile(r"改到|改为|提前到|延期至|推迟到|改成|挪到|换到|延到")
+_MOVE = meetings.RESCHEDULE
 _LENGTH = re.compile(r"(?:持续|时长|开|约为)\s*([\d一二两三四五六七八九十半个]+(?:小时|分钟|刻钟))")
 _PERIOD = re.compile(r"上午|早上|下午|晚上|中午|全天")
 _RANGES = {"上午": (8, 12), "早上": (6, 12), "下午": (12, 18), "晚上": (18, 24), "中午": (11, 14)}
@@ -97,7 +97,7 @@ def parse(text, now):
 def explicit_interval(text, recorded, start, stop):
     """Check the stored block against an explicit range, never an advisory default."""
     text = _MOVE.split(text, maxsplit=1)[-1]
-    text = re.split(r"提前|会后|散会后|提醒|通知", text, maxsplit=1)[0]
+    text = re.split(r"提前|会前|会后|散会后|提醒|通知", text, maxsplit=1)[0]
     found = clocks(text)
     if len(found) != 2 and not (len(found) == 1 and _LENGTH.search(text)):
         return False
@@ -105,6 +105,24 @@ def explicit_interval(text, recorded, start, stop):
         return (start, stop) in parse(text, instant(recorded))
     except (ValueError, OverflowError):
         return False
+
+
+def explicit_after_move(db, account, source, begin, finish):
+    """An inherited end is reliable only if a linked statement actually supplied the length."""
+    rows = db.execute("""SELECT r.text,r.created_at FROM records r WHERE r.account=? AND
+        (r.id=? OR r.id IN (SELECT source FROM pa_window_origin WHERE account=? AND block=?))""",
+                      (account, source, account, source))
+    for text, recorded in rows:
+        detail = _MOVE.split(text, maxsplit=1)[-1]
+        if len(clocks(detail)) < 2 and not _LENGTH.search(detail):
+            continue
+        try:
+            for start, end in parse(detail, instant(recorded)):
+                if end - start == finish - begin and explicit_interval(detail, recorded, start, end):
+                    return True
+        except (ValueError, OverflowError):
+            pass
+    return False
 
 
 def observe(db, account, source, text, now, protected=()):

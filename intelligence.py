@@ -138,6 +138,32 @@ def _candidates(conversations, text):
     return result
 
 
+def _project_candidates(text, candidates):
+    """Shared vocabulary such as 负责人 cannot override a different explicit project."""
+    if not candidates or "项目" not in text or _QUOTED.search(text):
+        return candidates
+    from assistant.memory_facets import mentioned_project
+
+    def subject(value):
+        value = _normalized(value or "")
+        return mentioned_project(value) if len(re.findall(r"项目(?!经理)", value)) == 1 else ""
+
+    label = subject(text)
+    if not label:
+        return candidates
+    named, unspecified = [], []
+    for item in candidates:
+        title = item.get("title")
+        name = subject(title)
+        if not name:
+            name = subject(item.get("summary")) or subject(item.get("matched_evidence"))
+        if name == label or _normalized(title or "") == label:
+            named.append(item)
+        elif not name:
+            unspecified.append(item)
+    return named or unspecified
+
+
 def _rank(text, conversations):
     wanted = _terms(text)
     scores = []
@@ -172,10 +198,34 @@ def _title(text):
     return (clean.strip(" \t\r\n。，,；;！!？?") or text)[:32]
 
 
+def _workspace_lookup(text):
+    """Cross-thread fact lookups must not choose one of the sources as a destination."""
+    from assistant import memory_facets
+
+    if (len(text) > 160 or _QUOTED.search(text) or _new_instance(text)
+            or re.search(r"继续|接着|上一个|提醒|通知|取消|改到|改成|更换|改为|发给|发送|联系一下|指定|"
+                         r"翻译|草拟|写|生成|导出|汇报给|分派|指派|转给|标记|转发|预约|邀请|记录一下", text)):
+        return False
+    q = _normalized(text)
+    if _DELEGATION.search(re.sub(r"帮我(?:看一下|看看|查一下|查查|回忆一下|回忆)|帮忙看看", "", q)):
+        return False
+    if ("我" in q and re.search(r"几次|几场|多少次|多少场|哪几|哪些|几回", q)
+            and memory_facets.attendance_request(q, by_record=False)):
+        return True
+    if "项目" not in q or not re.search(r"谁|哪位|哪些人|呢[?。! ]*$", q):
+        return False
+    roles = memory_facets.requested_roles(q)
+    if not roles or not memory_facets.mentioned_project(q):
+        return False
+    if len(re.findall(r"项目(?!经理)", q)) > 1:
+        return bool(memory_facets.role_pairs(q, roles))
+    return len(roles) > 1
+
+
 def _recap_action(text):
     """Decide whether the outer request asks about reports or asks for an actual recap."""
     from assistant.agenda import requested
-    if requested(text):
+    if requested(text) or _workspace_lookup(text):
         return "direct"
     outer = _QUOTED.sub("□", text)
     if outer != text and _TRANSLATE_QUOTE.fullmatch(outer.strip()):
@@ -193,6 +243,7 @@ def _recap_action(text):
 
 
 def _local_part(text, candidates):
+    candidates = _project_candidates(text, candidates)
     ids = [item["id"] for item in candidates]
     recap_action = _recap_action(text)
     if recap_action:
@@ -406,9 +457,11 @@ def route(text, conversations, model=None):
     """
     from assistant.agenda import requested
     parts = _split(text)
-    if len(parts) == 1 and requested(text):
+    if len(parts) == 1 and (requested(text) or _workspace_lookup(text)):
         return [{"action": "direct", "text": text}]
     candidates = _candidates(conversations,text)
+    if len(parts) == 1:
+        candidates = _project_candidates(text, candidates)
     if len(parts) == 1 and _new_instance(text):
         return [{"action":"new","text":text,"title":_title(text)}]
     if len(parts)==1 and re.search(r"上次|之前|此前|继续|接着",text):

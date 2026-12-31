@@ -286,6 +286,15 @@ def _report_clause(sentence):
                         r"(?=我(?:刚|已|最近|上周|昨天|前天|此前|去年|当时|之前|一直|每天|每周))", sentence, maxsplit=1)
         if len(tail) == 2 and _ACTUAL.search(tail[1]):
             sentence = tail[1]
+    # A concrete learning experience can precede a separate question about
+    # applying it. Doubts about whether the event happened must stay attached.
+    contrast = re.search(r"[,，]\s*(?:但是|但|不过|可是)我(?:还是|还|仍然)?不太(?:清楚|明白|懂)"
+                         r"(?:什么时候|什么情况|何时|怎么|如何)", sentence)
+    if contrast:
+        earlier = sentence[:contrast.start()].strip()
+        if (re.search(r"参加了|出席了|学过|学了|学到|听过|听了", earlier)
+                and not re.search(r"参加|出席|到场|去过|记错|真假|发生|真的|是否|到底", sentence[contrast.end():])):
+            sentence = earlier
     step = _NEXT_STEP.search(sentence)
     if step:
         prefix = sentence[:step.start()].strip()

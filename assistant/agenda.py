@@ -2,20 +2,27 @@
 from datetime import datetime, timedelta
 import re
 
-from . import availability, memory, memory_facets
+from . import availability, meetings, memory, memory_facets
 from .memory_rules import normalize, sanitize, sensitive
 from .scheduling import day_of, instant
 
-_WHEN = re.compile(r"今天|今日|明天|明早|明日|后天|这周|本周|下周|(?:周|星期)[一二三四五六日天]|接下来")
-_ASK = re.compile(r"做什么|做啥|干什么|有什么|有哪些|有啥|什么安排|哪几|先(?:做|忙|处理)(?:什么|哪个|哪件|哪一|啥)|"
+# Match the whole day before its week prefix. In “下周日程”, 日 starts 日程.
+_PREFIX = r"(?:(?:这|下)个?|本)"
+_WEEK = rf"{_PREFIX}(?:周|星期)"
+_WEEKDAY = r"(?:[一二三四五六天]|日(?!程))"
+_WHEN = re.compile(rf"今天|今日|明天|明早|明日|后天|{_PREFIX}周星期{_WEEKDAY}|"
+                   rf"{_WEEK}{_WEEKDAY}|"
+                   rf"(?:周|星期){_WEEKDAY}|{_WEEK}|接下来")
+_MEETING_QUERY = re.compile(r"开会|会议|有会")
+_ASK = re.compile(r"做什么|做啥|干什么|有什么|有哪些|有啥|什么安排|哪几|有没有会|(?:有会(?:议)?|开会)吗|先(?:做|忙|处理)(?:什么|哪个|哪件|哪一|啥)|"
                   r"(?:梳理|看看|列出|列一下|查看|盘点|查一下|整理|告诉我|安排一下).{0,14}(?:待办|日程|安排|提醒|任务|计划)")
-_WHAT = re.compile(r"安排|排期|日程|提醒|待办|任务|计划|事项|会议|要忙|要做|做什么|干什么|做啥|先忙|先处理|截止")
+_WHAT = re.compile(r"安排|排期|日程|提醒|待办|任务|计划|事项|会议|开会|有会|要忙|要做|做什么|干什么|做啥|先忙|先处理|截止")
 _NOT_PLAN = re.compile(r"假设|比如|示例|转述|写一段|解释|取消|暂停|改到|昨天|上周|回顾|已经|做了|过去|天气|什么是|"
                        r"帮我跟进|请跟进|答应|我承诺|提前.{1,14}(?:提醒|通知)我|提醒我(?:去|先|提交|带|交|处理|写)")
 _PLAN_WORDS = re.compile(
     r"请问|请你|麻烦你|帮我|给我|告诉我|列出|列一下|梳理|看看|查看|盘点|查一下|整理|安排一下|提醒我|"
     r"接下来|接着|有哪些|有什么|有啥|哪几|什么|应该|需要|比较好|优先|等待|处理|安排|日程|排期|计划|"
-    r"待办|任务|事情|事项|工作|提醒|开会|会议|截止|到期|去做|要做|做啥|干啥|"
+    r"待办|任务|事情|事项|工作|提醒|开会|有没有会(?:议)?|有会(?:议)?|会议|截止|到期|去做|要做|做啥|干啥|"
     r"[请我还已先做要该需有的都得干忙事个件项场呢啊呀吗吧了下本这到，,。！？?!、\s]")
 
 
@@ -36,15 +43,16 @@ def requested(text):
 
 def _range(query, now):
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    if "下周" in query and not re.search(r"下周[一二三四五六日天]", query):
-        start = midnight + timedelta(days=7 - now.weekday())
-        return start, start + timedelta(days=7)
-    day = day_of(query, now)
+    when = next((w for w in _WHEN.findall(query) if w != "接下来"), "")
+    if re.fullmatch(_WEEK, when):
+        next_monday = midnight + timedelta(days=7 - now.weekday())
+        if when.startswith("下"):
+            return next_monday, next_monday + timedelta(days=7)
+        return now, next_monday
+    day = day_of(when.replace("个", "").replace("周星期", "周"), now)
     if day:
         start = day.replace(hour=0, minute=0, second=0, microsecond=0)
         return max(now, start), start + timedelta(days=1)
-    if "这周" in query or "本周" in query:
-        return now, midnight + timedelta(days=7 - now.weekday())
     return now, now + timedelta(days=7)
 
 
@@ -55,26 +63,33 @@ def _ref_ok(db, account, source, now):
                 and not memory.forbidden(db, account, row[0], source, row[1], as_of=now))
 
 
+def _meeting_title(label, text):
+    # Use the event type alone. The old title may still contain the original date.
+    kind = meetings.CONFERENCE.search(text)
+    return label + (kind[0] if kind and kind[0] not in ("开会", "有会") else "会议")
+
+
 def _busy(db, account, start, end, now, project, confirmed):
     """Include explicitly reported occupancy. A guessed end is never shown as a known time."""
     records = db.execute("""SELECT w.source,w.start,w.stop,r.text,r.created_at
         FROM pa_item_window w JOIN records r ON r.account=w.account AND r.id=w.source
         WHERE w.account=? AND w.stop>? AND w.start<? ORDER BY w.start LIMIT 32""", (account, start.timestamp(), end.timestamp()))
     for source, begin, finish, text, recorded in records:
-        label = memory_facets.project(normalize(text))
+        label = memory_facets.mentioned_project(normalize(text))
         if project and project != label:
             continue
         refs = availability.references(db, account, source)
         if not all(_ref_ok(db, account, ref, now) for ref in refs):
             continue
         at = datetime.fromtimestamp(begin, now.tzinfo)
-        title = (label + "会议") if re.search("会议|开会|有会|评审会|例会", text) else "已告知的占用"
+        title = _meeting_title(label, text) if meetings.CONFERENCE.search(text) else "已告知的占用"
         stamp = at.strftime("%m-%d %H:%M") + " 开始"
         if at < start:
             # Meetings with an alert may inherit their stated duration on reschedule.
             # Unconfirmed one-hour holds are useful to the planner only.
             if ((source, begin, finish) not in confirmed
-                    and not availability.explicit_interval(text, recorded, begin, finish)):
+                    and not availability.explicit_interval(text, recorded, begin, finish)
+                    and not (len(refs) > 1 and availability.explicit_after_move(db, account, source, begin, finish))):
                 continue
             until = datetime.fromtimestamp(finish, now.tzinfo)
             end_format = "%H:%M" if until.date() == at.date() else "%m-%d %H:%M"
@@ -97,7 +112,7 @@ def entries(rows, start, end, now, *, project=""):
         meeting = item.get("meeting")
         title = item["title"]
         if meeting and meeting["phase"] == "before":
-            title = (item.get("project") or "") + "会议"
+            title = _meeting_title(item.get("project") or "", title)
         labels = []
         for field, label in (("remind_at", "提醒"), ("plan_start", "建议准备"),
                              ("due_at", "开会" if meeting else "截止")):
@@ -160,8 +175,8 @@ def upcoming(db, account, query, at):
     result = []
     events = combined(db, account, listing(db, account, now), start, stop, now, project)
     for _, _, title, stamp, item in events:
-        if re.search("开会|会议", query):
-            if (item.get("meeting") or {}).get("phase") == "after" or not re.search("开会|会议|评审会", title):
+        if _MEETING_QUERY.search(query):
+            if (item.get("meeting") or {}).get("phase") == "after" or not meetings.CONFERENCE.search(title):
                 continue
         sources = item.get("sources") or [item["source_id"]]
         if all(_ref_ok(db, account, source, now) for source in sources):

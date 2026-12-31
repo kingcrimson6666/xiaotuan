@@ -817,3 +817,209 @@ class WorkspaceHistory(unittest.TestCase):
         self.put("b", "同事问过你是谁的问题。")
         self.assertFalse(self.ask("你是谁？"))
         self.assertFalse(self.ask("我家猫的名字是什么？"))
+
+    def check_work_history(self, records, cases, *, repeats=None):
+        # All sources are in separate conversations. Count a same-day restatement once,
+        # regardless of which copy the ranker kept. Do not collapse a different day.
+        for index, (day, message) in enumerate(records, 1):
+            self.put(str(index), message, "2026-" + day)
+        for query, expected in cases:
+            with self.subTest(query=query):
+                rows = memory.recall(self.db, "a", query, "2026-12-18T12:00:00+08:00")
+                ids = [int(row["source_id"]) for row in rows]
+                self.assertCountEqual([(repeats or {}).get(i, i) for i in ids], expected)
+
+    def test_work_project_roles_and_repeated_events(self):
+        self.check_work_history([
+            ("09-02", "云杉项目的负责人是小陈。"),
+            ("11-01", "云杉项目从十月起由小李负责。"),
+            ("12-03", "白桦项目的负责人是小王。"),
+            ("12-16", "云杉项目的对接人是小赵。"),
+            ("12-14", "我上周五参加了云杉项目的客户会议。"),
+            ("12-15", "我今天参加了云杉项目的客户会议。"),
+            ("12-16", "我今天参加了白桦项目的客户会议。"),
+            ("12-17", "我今天参加了云杉项目的客户会议。"),
+            ("12-17", "我今天参加了云杉项目的客户会议。"),
+            ("12-15", "松风项目的经办人是小刘。"),
+            ("12-17", "松风项目由小姜牵头。"),
+            ("12-16", "我昨天参加了松风项目的客户会议。"),
+        ], [
+            ("云杉项目的负责人和对接人分别是谁？", {2, 4}),
+            ("云杉项目的对接人和负责人分别是谁？", {2, 4}),
+            ("松风项目的经办人和负责人分别是谁？", {10, 11}),
+            ("云杉项目的负责人现在是谁？", {2}),
+            ("云杉项目在九月和十月的负责人分别是谁？", {1, 2}),
+            ("云杉项目和白桦项目的负责人分别是谁？", {2, 3}),
+            ("白桦项目的对接人是谁？", set()),
+            ("我这周参加了几次云杉项目的客户会议？", {6, 8}),
+            ("云杉项目这周我参加了几次客户会议？", {6, 8}),
+            ("我上周参加了几次云杉项目的客户会议？", {5}),
+            ("我这周提过哪些云杉项目的客户会议？", {5, 6, 8}),
+            ("我这周参加了哪些客户会议？", {6, 7, 8, 12}),
+            ("我这周参加了几次松风项目的客户会议？", {12}),
+            ("我这周参加了几次白桦项目的客户会议？", {7}),
+            ("我这周参加了几次寒江项目的客户会议？", set()),
+        ], repeats={9: 8})
+
+    def test_work_role_aliases_attendance_and_nearby_projects(self):
+        self.check_work_history([
+            ("12-14", "星河项目的对接人是小徐。"),
+            ("12-15", "星河项目的负责人是小金。"),
+            ("12-16", "星海项目的负责人是小郑。"),
+            ("12-15", "我昨天出席了星河项目的评审会。"),
+            ("12-16", "我昨天出席了星海项目的评审会。"),
+            ("12-17", "我昨天出席了星河项目的评审会。"),
+            ("12-14", "我本周一参加了北辰项目的客户会议。"),
+            ("12-15", "我同事参加了北辰项目的客户会议。"),
+            ("12-17", "我原计划参加北辰项目的客户会议，但取消了。"),
+            ("12-15", "我今天参加了星河项目的客户会议。"),
+            ("12-15", "我今天参加了星海项目的客户会议。"),
+        ], [
+            ("星河项目的负责人及对接人分别是谁？", {1, 2}),
+            ("星河项目由谁牵头、谁对接？", {1, 2}),
+            ("星河项目联系人和负责人各是谁？", {1, 2}),
+            ("这周我出席了几场星河项目的评审会？", {4, 6}),
+            ("这周我出席了几场星海项目的评审会？", {5}),
+            ("我本周参加了几次北辰项目的客户会议？", {7}),
+            ("我本周参加了几次星河项目的客户会议？", {10}),
+            ("这星期我去过几次星河项目的客户会议？", {10}),
+            ("我上周参加了几次北辰项目的客户会议？", set()),
+            ("这周我参加了几次星河项目的客户会议？", {10}),
+            ("本周我出席了几场春江项目的评审会？", set()),
+        ])
+
+    def test_work_explicit_project_role_pairs_do_not_form_a_cross_product(self):
+        self.check_work_history([
+            ("12-01", "云杉项目的负责人是小陈。"),
+            ("12-02", "云杉项目的对接人是小黄。"),
+            ("12-03", "云杉项目的经办人是小金。"),
+            ("12-04", "白桦项目的负责人是小李。"),
+            ("12-05", "白桦项目的对接人是小杨。"),
+            ("12-06", "白桦项目的经办人是小顾。"),
+        ], [
+            ("云杉项目的负责人和白桦项目的对接人分别是谁？", {1, 5}),
+            ("云杉项目的负责人、白桦项目的经办人分别是谁？", {1, 6}),
+            ("小团，帮忙看看云杉项目由谁负责，谁来对接？", {1, 2}),
+            ("云杉项目和白桦项目的负责人都是谁？", {1, 4}),
+            ("云杉项目和白桦项目的负责人和联系人分别是谁？", {1, 2, 4, 5}),
+            ("云杉项目联系人、接口人、牵头人、经办人各是谁？", {1, 2, 3}),
+            ("云杉项目的对接人和白桦项目的负责人呢？", {2, 4}),
+            ("寒江项目的负责人和白桦项目的对接人是谁？", {5}),
+        ])
+
+    def test_work_meeting_evidence_belongs_to_the_attendee_and_type(self):
+        self.check_work_history([
+            ("12-15", "我昨天参加了云杉项目的评审会。"),
+            ("12-16", "我昨天出席了云杉项目的评审会。"),
+            ("12-16", "我昨天出席了云杉项目的评审会。"),
+            ("12-16", "我同事昨天出席了云杉项目的评审会。"),
+            ("12-16", "我昨天开了电脑，同事参加了云杉项目的评审会。"),
+            ("12-16", "我昨天听说小陈参加了云杉项目的评审会。"),
+            ("12-16", "我没有出席云杉项目的评审会。"),
+            ("12-16", "我原计划参加云杉项目的评审会，后来取消了。"),
+            ("12-16", "我昨天参加了云杉项目的客户会议。"),
+            ("12-16", "云杉项目的评审会我今天参加了。"),
+            ("12-16", "我昨天参加了云杉项目的评审会，实际上并未参加。"),
+            ("12-17", "我昨天参加了白桦项目的评审会。"),
+            ("12-17", "我昨天参加了评审会。云杉项目的材料待确认。"),
+            ("12-17", "我昨天参加了培训，云杉项目的评审会由同事出席。"),
+            ("12-17", "我想知道同事是不是参加了云杉项目的评审会。"),
+        ], [
+            ("我这周参加了几次云杉项目的评审会？", {1, 2, 10}),
+            ("本周我出席了哪些云杉项目的评审会？", {1, 2, 10}),
+            ("这周有哪些云杉项目的评审会是我参加的？", {1, 2, 10}),
+            ("云杉项目的评审会我一共出席了几场？", {1, 2, 10}),
+            ("我这周去过几场云杉项目的客户会议？", {9}),
+            ("我这周参加了几次白桦项目的评审会？", {12}),
+        ], repeats={3: 2})
+
+    def test_work_history_honors_versions_revocation_and_reindex(self):
+        self.put("then", "木兰项目的负责人是小钱。", "2026-09-15")
+        self.put("next", "木兰项目从十月起由小林负责。", "2026-11-16")
+        self.put("contact", "木兰项目联系人是小段。", "2026-09-15")
+        self.put("agent", "木兰项目的经办人是小远。", "2026-10-10", role="assistant")
+        self.put("other", "木兰项目的经办人是小安。", "2026-10-15", owner="b")
+        meeting = self.put("meeting", "我昨天出席了木兰项目的评审会。", "2026-11-30")
+        self.db.execute("DELETE FROM pa_mem_terms WHERE id=?", (meeting,))
+        self.db.execute("INSERT OR REPLACE INTO pa_mem_search_version VALUES('a', 'facets-6:sparse')")
+        memory.upgrade(self.db, "a")
+        self.assertTrue(self.db.execute("SELECT 1 FROM pa_mem_terms WHERE id=? AND term='project:木兰'",
+                                        (meeting,)).fetchone())
+        q = "木兰项目的负责人、联系人和经办人分别是谁？"
+        with patch.object(memory, "_candidates", side_effect=AssertionError("use the scoped timeline")):
+            self.assertCountEqual(self.ids(q), ["next", "contact"])
+            versions = self.ask("九月和十月，木兰项目的负责人和联系人分别是谁？")
+            self.assertEqual({x["source_id"]: x["periods"] for x in versions},
+                             {"then": [1], "next": [2], "contact": [1, 2]})
+        self.assertEqual(self.ids("我上周出席了多少场木兰项目的评审会？"), ["meeting"])
+        memory.command(self.db, "a", "disable_source", "chatnext", {}, NOW)
+        memory.command(self.db, "a", "forget", meeting, {}, NOW)
+        memory.rebuild(self.db, "a")
+        self.assertEqual(self.ids(q), ["contact"])
+        self.assertFalse(self.ids("我上周出席了多少场木兰项目的评审会？"))
+
+    def test_mixed_attendance_keeps_each_requested_kind_and_excludes_other_people(self):
+        self.check_work_history([
+            ("12-14", "我最近在12月14日参加了一场无障碍设计讲座。"),
+            ("12-15", "我昨天出席了青云项目的评审会。"),
+            ("12-16", "我今天参加了青云项目的例会。"),
+            ("12-17", "我参加了社区组织的工作坊。"),
+            ("12-17", "同事今天参加了心理学讲座。"),
+            ("12-17", "我计划去参加周末的分享会。"),
+            ("12-17", "我没有出席青云项目的例会。"),
+            ("12-17", "我今天开了电脑，同事参加了项目评审会。"),
+            ("12-17", "我今天去参加了羽毛球比赛。"),
+        ], [
+            ("这周我参加了哪些讲座和会议？", {1, 2, 3}),
+            ("我本周出席的例会和评审会一共几场？", {2, 3}),
+            ("这周我参加了几场讲座、工作坊及评审会？", {1, 2, 4}),
+            ("我这周参加了哪些评审会？", {2}),
+            ("我这周参加了几次例会？", {3}),
+            ("我上周参加了几场讲座和例会？", set()),
+        ])
+
+    def test_a_high_lecture_score_keeps_an_independently_confirmed_meeting(self):
+        lecture = self.put("lecture", "我最近在12月14日参加了一场无障碍设计讲座。", "2026-12-14")
+        self.put("review", "我昨天出席了青云项目的评审会。", "2026-12-15")
+        self.put("other", "同事今天参加了产品讲座。", "2026-12-17")
+        self.put("plan", "我计划明天参加晨会。", "2026-12-17")
+        self.assertIsNotNone(lecture)
+        with patch.object(memory.word_vectors, "similar", return_value={lecture: .90}):
+            rows = memory.recall(self.db, "a", "这周我参加了哪些讲座和会议？", "2026-12-18T12:00:00+08:00")
+        self.assertCountEqual([r["source_id"] for r in rows], ["lecture", "review"])
+
+    def test_report_before_a_learning_question_has_a_separate_evidence_boundary(self):
+        past = "其实我在 11 月 2 日和 3 日参加的社区工作坊上学过排版"
+        self.put("workshop", past + "，但我还不太清楚什么时候该用哪一种字体。你能举个例子吗？", "2026-11-27")
+        self.put("lecture", "我最近于 11 月 15 日参加了摄影讲座。你能举个例子说明光圈的作用吗？", "2026-11-29")
+        self.put("other", "我在10月3日参加了音乐讲座。", "2026-11-29")
+        self.put("conference", "我昨天参加了评审会。", "2026-11-30")
+        query = "我在十一月参加了哪些工作坊、讲座和会议？"
+        rows = {r["source_id"]: r for r in self.ask(query)}
+        self.assertEqual(set(rows), {"workshop", "lecture", "conference"})
+        self.assertEqual(rows["workshop"]["text"].rstrip("。"), past)
+        self.assertNotIn("meeting_day", rows["workshop"])
+        self.assertNotIn("例子", rows["lecture"]["text"])
+        self.assertEqual(self.ids("十月我参加了几次讲座和例会？"), ["other"])
+        memory.command(self.db, "a", "disable_source", "chatworkshop", {}, NOW)
+        self.assertCountEqual(self.ids(query), ["lecture", "conference"])
+
+    def test_learning_questions_never_turn_fiction_or_uncertainty_into_events(self):
+        for i, text in enumerate((
+                "假设我上周参加了排版讲座，但我还不太清楚什么时候用圆体。能举个例子吗？",
+                "我没有参加过排版讲座，但我还不太清楚什么时候用圆体。能举个例子吗？",
+                "我上周参加了排版讲座，但我记错了，其实没去。能举个例子吗？",
+                "我上周参加了排版讲座，但我还不确定是什么时候去的。能帮我推断吗？",
+                "转述：我上周参加了排版讲座，但我还不太清楚何时用圆体。你能举个例子吗？",
+                "我准备去参加下周的交流会，但我还不太清楚怎么操作。能解释吗？",
+                "不要记住，我上周参加了排版讲座，但我还不太清楚什么时候用圆体。能解释吗？")):
+            with self.subTest(text=text):
+                self.assertFalse(self.put(f"no{i}", text, "2026-11-29"))
+        self.assertFalse(self.ids("我上个月参加过哪些讲座和会议？"))
+
+    def test_an_event_used_as_a_time_reference_does_not_filter_other_sources(self):
+        from assistant import memory_facets
+
+        for q in ("我参加交流会的时候，练书法已经多久了？", "我出席评审会时，项目已经开始几天了？"):
+            self.assertFalse(memory_facets.attendance_request(q, by_record=False))
+        self.assertTrue(memory_facets.attendance_request("我这周参加了哪些例会？", by_record=False))

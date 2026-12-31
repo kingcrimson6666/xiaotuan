@@ -4,6 +4,7 @@ import heapq
 import math
 from bisect import bisect_right
 from collections import Counter
+from datetime import datetime
 import re
 import uuid
 
@@ -144,6 +145,8 @@ def _index(db, account, mid, text, slot, scope, *, semantic=True):
         keys.add("@home")
     if semantic and not slot.startswith(("style:", "format:")) and not sensitive(text):
         keys.update(memory_facets.facets(text[:1000]))
+        if memory_facets.names_meeting(text[:1000]):
+            keys.add("event:meeting")
         keys.update(word_vectors.index(db, account, mid, text))
     if not semantic:
         # Generated answers share no posting budget with primary evidence.
@@ -201,7 +204,7 @@ def rebuild(db, account):
 
 def _version():
     selected = word_vectors.model()
-    return "facets-6:" + (selected[1] if selected else "sparse")
+    return "facets-7:" + (selected[1] if selected else "sparse")
 
 
 def upgrade(db, account):
@@ -490,20 +493,27 @@ def _spread(ranked, groups=()):
     return first + repeats
 
 
-def _duplicate_key(item, family, query, multiple):
+def _duplicate_key(item, family, query, multiple, meeting, by_record):
     text = normalize(item["text"])
     if isinstance(family, tuple):
         # An earlier value can become valid again after an intervening change.
         return text, family
-    if multiple and not family and item["role"] == "user" and memory_facets.companion_event(query, text):
+    if multiple and not family and item["role"] == "user" and (meeting or memory_facets.companion_event(query, text)):
+        if meeting:
+            text = memory_facets.event_dates(text)
         try:
-            dates = periods(text, stamp(item["at"]))
+            recorded = stamp(item["at"])
+            dates = periods(text, recorded)
         except (ValueError, OverflowError):
             dates = ()
         # Do not count a repeated assertion as a new occurrence merely because
         # the user sent it twice. Only a distinct, explicit day separates them.
         if len(dates) == 1 and dates[0][1] - dates[0][0] == 86400:
-            return text, dates[0][0]
+            day = dates[0][0]
+            if meeting and not by_record:
+                item["meeting_day"] = datetime.fromtimestamp(day, recorded.tzinfo).date().isoformat()
+                return memory_facets.dated_meeting_key(text), day
+            return text, day
     return text
 
 
@@ -537,11 +547,17 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
                   and re.search("[a-z]", word) and re.search("[0-9]", word)}
     asked = memory_facets.facets(q)
     groups = memory_facets.alternatives(q, asked)
+    project = memory_facets.mentioned_project(q)
+    roles = memory_facets.requested_roles(q)
+    pairs = memory_facets.role_pairs(q, roles)
+    if pairs is None:
+        return []
+    if pairs:
+        groups = tuple(g for g in groups if not any(tag.startswith("project:") for tag in g))
+        groups += ({f"project:{name}" for name, _ in pairs},)
     purchase = memory_facets.purchase_name(q) if not groups else ""
     for group in groups:
         asked.update(group)
-    project = memory_facets.project(q)
-    requested_role = memory_facets.requested_role(q)
     keys = sorted(references or tokens | asked | profiles)[:200]
     if not keys:
         return []
@@ -549,8 +565,11 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
         r"你(?:说|建议|写)|你(?:之前|上次|此前|曾经?|当时|刚才)(?:给我|帮我|向我)?"
         r"(?:说|推荐|提到|建议|写|回答|介绍|列|提供|给出)|之前的回答|your answer|you recommended", q))
     comparison = len(snapshots) > 1
-    multiple = comparison or memory_facets.multiple(q)
+    multiple = comparison or bool(pairs) or len(roles) > 1 or memory_facets.multiple(q)
     by_record = bool(re.search(r"聊过|聊了|提过|提到|说过|说了|问过|发过的消息|写下|记下", q))
+    meeting = memory_facets.attendance_request(q, by_record)
+    if meeting:
+        keys.append("event:meeting")
     events = (intervals if (by_record or multiple or re.search(
                 r"出差|出行|旅行|参加|去过|去了|做了|看过|买[过了]|完成|发生|昨天|昨日|前天|今天|昨晚|"
                 r"上上?(?:个)?(?:周|星期|礼拜)|(?:这|本)周|(?:过去|最近|近).{1,4}(?:天|周|个月)", q))
@@ -564,8 +583,9 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
     if required == {"@home"} and not (by_record or include_answers or references) and residence_question(q):
         slots = ["home"]
     elif not (required or include_answers or references):
-        if projects and requested_role and dimensions == {"topic:lead"}:
-            slots = [f"lead:{name}:{requested_role}" for name in projects]
+        if projects and roles and dimensions == {"topic:lead"}:
+            targets = pairs or [(name, role) for name in projects for role in roles]
+            slots = [f"lead:{name}:{role}" for name, role in targets]
         elif re.search(r"预算(?:上限|限额)", q) and not dimensions:
             if not projects and "项目" in q:
                 return []
@@ -605,6 +625,11 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
                     continue
             elif item["kind"] != "preference" or scope != "会议":
                 continue
+        if meeting:
+            text = memory_facets.event_dates(text)
+            if (item["role"] != "user" or slot or item["expires"]
+                    or not memory_facets.meeting_evidence(text, meeting, by_record, asked)):
+                continue
         if events and (by_record or not slot) and not events_in_period(text, item["at"], events, by_record=by_record):
             continue
         if (exclude_cid and item["cid"] == exclude_cid and text in q) or sensitive(text) - sensitive(q):
@@ -618,6 +643,9 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
             if (purchase and not memory_facets.purchase_match(purchase, text)) or memory_facets.price_continuation("", text):
                 continue
             matches = terms(text) & (advice or tokens)
+            if meeting:
+                # E.g. an explicitly attended review is evidence for “which meetings”.
+                matches.add("@attendance")
             if slot == "home" and "@home" in tokens:
                 matches.add("@home")
             if required - matches or (references and not references.intersection(matches)):
@@ -654,7 +682,9 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
             if project and "topic:lead" in asked and not slot.startswith("lead:"):
                 continue
             if "topic:lead" in asked and slot.startswith("lead:"):
-                if requested_role and slot.split(":")[-1] != requested_role:
+                if pairs and tuple(slot.split(":")[1:]) not in pairs:
+                    continue
+                if roles and slot.split(":")[-1] not in roles:
                     continue
                 score = 14
             else:
@@ -696,7 +726,7 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
         ranked = [(s, r) for s, r in ranked if s == ranked[0][0]]
     else:
         named = None
-    if ranked and project and "topic:lead" in asked and not comparison and not groups:
+    if ranked and project and "topic:lead" in asked and len(roles) <= 1 and not comparison and not groups:
         anchor = ranked[0][1]
         if anchor["slot"].startswith("lead:"):
             ranked = [ranked[0]] + [(1, r) for r in _related(db, account, clock, t, q, asked, anchor)]
@@ -704,8 +734,11 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
         # Weakly related records should not displace a concise, well-grounded answer.
         # An aggregate may name several objects. A separate event often shares only
         # one of those nouns, so it need not clear the score of a compound match.
-        threshold = min(4.0, ranked[0][0] * .25) if multiple else ranked[0][0] * .47
-        ranked = [(s, r) for s, r in ranked if s >= threshold or r["slot"].startswith(("style:", "format:"))]
+        # Explicit attendance has already passed the participant, type, project
+        # and date checks. A high cosine score on a different event is not a veto.
+        if not meeting or by_record:
+            threshold = min(4.0, ranked[0][0] * .25) if multiple else ranked[0][0] * .47
+            ranked = [(s, r) for s, r in ranked if s >= threshold or r["slot"].startswith(("style:", "format:"))]
         if multiple:
             ranked = _spread(ranked, groups)
             if companions and any(not r.get("semantic_only") and not r["slot"] for _, r in ranked):
@@ -727,7 +760,7 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
             family = (family, item["valid_from"])
             item["periods"] = [n for n, point in enumerate(snapshots, 1)
                                if item["valid_from"] <= point and (item["valid_to"] is None or item["valid_to"] > point)]
-        identity = _duplicate_key(item, family, q, multiple)
+        identity = _duplicate_key(item, family, q, multiple, meeting, by_record)
         if (family and family in seen) or identity in texts:
             continue
         price = item.pop("_price", None)

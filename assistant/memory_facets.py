@@ -1,7 +1,8 @@
 """Conservative Chinese/English search facets. These are retrieval hints, never assertions."""
 import re
+from decimal import Decimal
 
-from .memory_rules import normalize
+from .memory_rules import _CALENDAR, normalize, terms
 
 
 # General domain terms, not answer text. A single cue such as "review" cannot by itself
@@ -68,7 +69,7 @@ _ALIASES = {"首都": "北京", "京城": "北京", "沪上": "上海", "魔都"
 _GENERIC_PROJECTS = set(("这个 那个 已有 既有 我的 我们 之前 上个 一份 你们 全部 每个 哪个 所有 各个 其他 "
                          "当前 现在 咱们 同一个 新的 旧的 负责 第一个 第二个 上一个 下一个").split())
 _PREFIX = re.compile(
-    r"^(?:小团|请问|麻烦你|帮我|请|查一下|查查|查询|看看|看下|关于|回忆一下|我想知道|告诉我|"
+    r"^(?:小团|请问|麻烦你|帮我|请|查一下|查查|查询|看看|看下|关于|回忆一下|我想知道|告诉我|更正|纠正|"
     r"(?:比较|对比)(?:一下|下)?|"
     r"还记得|记得|记住|负责|我们|咱们|你们|我|你|在|给|选|"
     r"上个?月|(?:去年|前年|今年)?[一二三四五六七八九十]+月份?(?:(?:和|与|至|到)[一二三四五六七八九十]+月份?)?|"
@@ -82,25 +83,37 @@ _LEADER = re.compile(r"(?P<role>负责人|牵头人|项目经理|对接人|接�
                      r"\s*(?P<person>" + _NAME + r")(?=担任|接手|负责|[。！,、\s]|$)")
 _ASSIGNED = re.compile(r"项目(?:从.{1,12}?(?:开始|起))?(?:目前|现在|已经|已)?(?:改为|改)?由(?P<person>" + _NAME +
                        r")(?P<role>负责|牵头|对接)(?=[。！,\s]|$)")
-_EXPLICIT_TIME = re.compile(r"(?:\d{4}年|去年|前年|今年)?(?:1[012]|0?[1-9]|十[一二]?|[一二三四五六七八九])月(?:份)?(?:开始|起)")
-_PRICE = re.compile(r"金额|多少钱|多少元|价钱|价格|费用是多少|花了多少|花费多少|年费|收费|how much|amount")
+_EXPLICIT_TIME = re.compile(r"(?:" + _CALENDAR.pattern + r")(?:开始|起)")
+_PRICE = re.compile(
+    r"金额|多少钱|多少元|价钱|价格|费用是多少|花(?:费了?|了)?多少(?!\s*(?:时间|天|小时|分钟|秒|年|周|个月|精力))|"
+    r"年费|收费|how much(?! time)|amount")
 _AMOUNT = re.compile(r"[¥￥$€£]\s*\d|\d+(?:[.,]\d+)?\s*(?:万|元|块|人民币|美元|港币|欧元|美金|rmb|usd|cny)|"
                      r"[一二三四五六七八九十百千万两]+(?:元|块|美元|欧元)|"
                      r"(?:花了?|花费|支付|转账|实付|售价|单价|合计)(?:我|约|大约|总共|共|了|为|是|\s){0,3}"
                      r"\d+(?![\d年月日天时分次个本只件张台])")
 _COUNT = re.compile(r"(?:几|多少)(?:只|部|辆|套|份|台|张|箱|本|件|人)")
-_NUMBER = re.compile(r"[\d一二三四五六七八九十几两]+\s*(?:只|部|辆|套|份|台|张|箱|次|本|件|人)")
-_AGGREGATE = re.compile(r"一共|合计|总共|总计|总数|总量|总额|加起来|累计|合起来|算上|共计|总.{1,4}数|"
+_NUMBER = re.compile(r"[\d一二三四五六七八九十百千两]+\s*(?:只|部|辆|套|份|台|张|箱|次|本|件|人)")
+_AGGREGATE = re.compile(r"一共|合计|总共|总计|总数|总量|总额|加起来|累计|合起来|算上|共计|共花|总.{1,4}数|"
                         r"过(?:几|多少)|(?:几|多少)(?:个|种|家|场|回|次|门|顿|趟|位|项|段|座|部|届)|"
                         r"最多|最少|比.{1,30}(?:多|少|高|低|大|小)|[和与及].{1,16}(?:几|多少|分别)")
-_OCCURRED = re.compile(r"(?:买|购入|购买|读|看|借|收到|送|领|租|交|完成|参加|办|拍|卖|售出|用|换|开|做)"
-                       r"(?:过|到|完|好|了)|购入|售出")
+_OCCURRED = re.compile(r"(?:买|购入|购买|读|看|借|收到|送|领|租|交|完成|参加|办|拍|卖|售出|用|换|开|做|"
+                       r"制作|整理|看望|到访|入手|领养|收养|预订|收藏|组装|获得|试|养|去)"
+                       r"(?:过|到|完|好|了)|购入|售出|收到了?|已(?:经)?完成|刚(?:刚)?完成")
+_POSSESSION = re.compile(r"我(?:家|现在|目前|手头|手上|自己|名下)?(?:还|已经|共)?(?:有|持有|拥有|养着|收藏了)")
 _PLANNED = re.compile(r"想要?|考虑|打算|计划|准备|拟|将要|下周|可能|假设|没(?:有)?|还没|从未|不曾|未曾")
 _ACQUIRED = re.compile("购买|购入|买[到过了下的]|下单|入手|订购")
+_PURCHASE_LIST = re.compile(
+    r"(?:购买|买|购入|购置|入手|订购)(?:过|了)?的?\s*"
+    r"(?P<items>[\w·-]{2,14}?(?:\s*(?:、|和|与|以及)\s*[\w·-]{2,14}?){1,3}?)"
+    r"(?=\s*(?:分别|各自|各花|一共|合计|总共|加起来|总计|累计|合起来|共计|共花|花(?:费了?|了)?多少|多少钱))")
+_NEGATED = re.compile(r"没(?:有)?|还没|从未|不曾|未曾|取消|退款|退掉|退货|原本|原来想")
 
 
 def project(text):
     # Strip temporal and request prefixes before binding an explicit project label.
+    if "项目" not in text:
+        return ""
+    text = re.sub(r"^(?:" + _CALENDAR.pattern + r")(?:(?:和|与|至|到)(?:" + _CALENDAR.pattern + r"))?", "", text)
     text = re.sub(r"^(?:请|帮我)?(?:取消|撤销|把|将)(?:了|一下)?", "", text)
     match = re.search(r"([a-z0-9_-]+|[\u3400-\u9fff]{1,24}?)\s*项目(?!经理)", text)
     if not match:
@@ -150,6 +163,45 @@ def effective_from(text):
     return match[0] if match else ""
 
 
+_COMPUTER = re.compile(
+    r"(?:(?:请记住|记住|更正|纠正|目前|现在|我的|个人|当前)[, ]*){0,4}"
+    r"(?:换机|换电脑|新?(?:电脑|笔记本(?:电脑)?))的?"
+    r"(?P<field>预算(?:上限|限额)?|报价)(?:目前|现在|已|已经)?"
+    r"(?:是|为|:|更新为|调整为|改为|改成|降至|调到)?\s*(?:人民币|¥)?\s*"
+    r"(?P<value>(?:[1-9]\d{0,2}(?:,\d{3}){1,2}|[1-9]\d{0,8})(?:\.\d{1,2})?)"
+    r"\s*(?:元|人民币)[。.! ]*")
+
+
+def computer_price(text):
+    """A single personal replacement figure, in yuan. Never parse a numeric suffix."""
+    match = _COMPUTER.fullmatch(normalize(text))
+    if not match:
+        return None
+    kind = "quote" if match["field"] == "报价" else "budget"
+    return kind, Decimal(match["value"].replace(",", ""))
+
+
+_LIMIT = re.compile(
+    r"预算(?:上限|限额)(?:目前|现在|已|已经)?(?:确认为|调整为|更新为|改成|改为|提高到|降至|调到|是|为|:)?"
+    r"\s*(?:人民币|[￥¥$€£])?\s*(?:\d+(?:,\d{3})*(?:\.\d+)?|[零一二三四五六七八九十百千两]+)"
+    r"(?:万|千|百万)?(?:元|块|美元|人民币|欧元|港币|美金|usd|cny)?[。.! ]*")
+
+
+def budget_limit(text):
+    """Bind only a complete, definite cap. Quotes, forecasts and expenses are not updates."""
+    figure = computer_price(text)
+    if figure and figure[0] == "budget":
+        return "computer-budget"
+    body = re.sub(r"^(?:(?:更正|纠正|请记住|记住|目前|现在|当前|我的|个人|我目前的|我现在的)[, ]*){0,4}", "", text)
+    if _LIMIT.fullmatch(body):
+        return "budget-limit"
+    label = project(body)
+    if not label or not body.startswith(label):
+        return ""
+    rest = re.sub(r"^\s*项目的?", "", body[len(label):], count=1)
+    return "budget-limit:" + label if _LIMIT.fullmatch(rest) else ""
+
+
 def facets(text):
     text = normalize(text)
     tags = {f"topic:{k}" for k, rule in _GROUPS.items() if rule.search(text)}
@@ -168,7 +220,7 @@ def facets(text):
 
 
 def multiple(query):
-    return bool(_AGGREGATE.search(query) or re.search(r"哪些|哪几|分别|各自|各是|各有|所有|"
+    return bool(_AGGREGATE.search(query) or re.search(r"哪些|哪几|分别|各自|各是|各有|各花|所有|"
                           r"过几|几种|多久|几天|多少天|最近几|比较|对比|先后|变化|之间|之前和|"
                           r"\b(?:how many|list all|compare|between|which ones|each|both)\b", query))
 
@@ -178,6 +230,12 @@ def alternatives(query, asked):
     if not multiple(query) or re.search(r"之间|往返|单程|起降|出发|转机|中转|从.{1,16}到", query):
         return ()
     groups = []
+    purchase = _PURCHASE_LIST.search(query) if _PRICE.search(query) else None
+    if purchase:
+        parts = re.split(r"\s*(?:、|和|与|以及)\s*", purchase["items"])
+        if (2 <= len(parts) <= 4 and all(2 <= len(p) <= 14 for p in parts)
+                and len(set(parts)) == len(parts)):
+            groups.append({"object:" + name for name in parts})
     if query.count("项目") >= 2:
         parts = re.split(r"(?<=项目)\s*(?:、|和|与|以及|及)\s*", query)
         labels = {project(p) for p in parts}
@@ -192,25 +250,162 @@ def alternatives(query, asked):
     return tuple(groups)
 
 
+def matched_facets(text, groups):
+    """Object labels are local to the explicit list in this question."""
+    found = facets(text)
+    for group in groups:
+        for tag in group:
+            if tag.startswith("object:") and purchase_match(tag[7:], text):
+                found.add(tag)
+    return found
+
+
+def required_facets(asked, found, groups):
+    required = asked.copy()
+    for group in groups:
+        if not found.intersection(group):
+            return None
+        missing = group - found
+        required.difference_update(missing)
+        for tag in missing:
+            if tag.startswith("object:"):
+                # Only the object-specific topic can be missing. Shared city,
+                # project, person and other constraints continue to apply.
+                required.difference_update(t for t in facets(tag[7:]) if t.startswith("topic:"))
+    return required
+
+
+def _count_supported(query, text, asked, found):
+    if "topic:book" in asked and "topic:book" not in found:
+        return False
+    if _PLANNED.search(query):
+        return bool(_NUMBER.search(text))
+    if _NEGATED.search(text):
+        return False
+    # Only count a completed acquisition, never a loan or an intended order.
+    purchase = _ACQUIRED.search(query)
+    clauses = re.split(r"[,，。!；;\n]", text) if _PLANNED.search(text) else [text]
+    for clause in clauses:
+        if _PLANNED.search(clause) or (purchase and not _ACQUIRED.search(clause)):
+            continue
+        if len(clauses) > 1 and not (terms(clause) & terms(query) or facets(clause) & asked):
+            continue
+        if _NUMBER.search(clause):
+            return True
+        # An event can be one piece of evidence even if the user didn't give
+        # the lifetime total. The reader still has to resolve duplicate events.
+        if _AGGREGATE.search(query) and (_OCCURRED.search(clause) or _POSSESSION.search(clause)):
+            return True
+    return False
+
+
+def companion_event(query, text):
+    """Only a completed first-person event may supplement a grounded aggregate."""
+    if not _AGGREGATE.search(query) or _NEGATED.search(text):
+        return False
+    if _PRICE.search(query) and not _AMOUNT.search(text):
+        return False
+    if _ACQUIRED.search(query) and not _ACQUIRED.search(text):
+        return False
+    return any("我" in part and not _PLANNED.search(part) and _OCCURRED.search(part)
+               for part in re.split(r"[。!；;\n]", text))
+
+
+_PURCHASE = re.compile(
+    r"(?:(?:昨|今|前)天|上周[一二三四五六日天]?)?我(?:最近|刚刚?|已经|昨天|今天|上周[一二三四五六日天]?)?"
+    r"(?:在[\w·]{2,10}?)?(?:买了|买下了?|购入了?|入手了?|购买了)"
+    r"(?:一[台件套张个把双本块只部辆])?(?P<name>[\w·-]{2,18})[。.!]*")
+_FOLLOWUP_PRICE = re.compile(
+    r"(?:这笔(?:订单)?|这次|它|一共|总共|我)?(?:实付了?|花了我?|付了|价格是|成交价(?:是|为)?|到手价(?:是|为)?)"
+    r"\s*[¥$€£]?(?:\d+(?:,\d{3})*(?:\.\d{1,2})?|[零一二三四五六七八九十百千万两]+)"
+    r"\s*(?:元|块|人民币|美元|欧元|港币|美金)[。.!]*")
+
+
+def priced_subject(query, text):
+    """Resolve a single explicit object before looking up a price in another message."""
+    if not _PRICE.search(query) or _AMOUNT.search(text) or len(text) > 64:
+        return ""
+    match = _PURCHASE.fullmatch(text)
+    if not match or re.search(r"和|与|及|还|也买|又买|买了|给|送|退|另外|以及|还有", match["name"]):
+        return ""
+    return match["name"] if match["name"] in query else ""
+
+
+def price_continuation(subject, text):
+    if subject and text.startswith(subject):
+        text = text[len(subject):].removeprefix("的")
+    return bool(_FOLLOWUP_PRICE.fullmatch(text))
+
+
+def purchase_name(query):
+    """A named purchase must not match the words 'I spent' alone."""
+    if not _PRICE.search(query):
+        return ""
+    match = re.search(
+        r"(?:购买|买|入手|购入)(?:过|了)?的?(?:[那这一][件台个套把部双本辆只])?"
+        r"(?P<name>[\w·-]{2,18}?)(?=我?(?:一共|总共|总计|合计|累计|共计|共|当时)?(?:花|多少钱|价格|价钱))", query)
+    if not match or re.search(r"哪些|什么|几件|多少|东西|物品|[和与]|分别|那次|上次", match["name"]):
+        return ""
+    return match["name"]
+
+
+_BUYER = re.compile(
+    r"^(?:(?:" + _CALENDAR.pattern + r"|最近|上次|前几天|去年|当时|后来)[, ]*)?我(?:们|自己)?"
+    r"(?:(?:" + _CALENDAR.pattern + r"|最近|上次|刚刚?|已经|又|还|也|当时|后来|之前|今年|去年|前几天|"
+    r"给自己|为自己|在[\w·]{1,12}?|(?:花了?|付了|用)[\d.一二三四五六七八九十百千万两]+(?:元|块|美元)?)){0,3}?"
+    r"(?:购买|买|入手|购入|买下|购置|订购)(?:过|了|到)?的?")
+_END_OF_ITEM = re.compile(
+    r"$|[\s,。;!、()]|(?:一共|合计|总共|共计|总计|花(?:费|了)|实付|付了|用了|的?(?:价格|价钱|售价|到手价))|"
+    r"[¥￥$€£]?\d+(?:[.,]\d+)?(?:元|块|美元)")
+
+
+def purchase_match(name, text):
+    """Require a completed purchase by the user and end the item before its price."""
+    if _NEGATED.search(text):
+        return False
+    aliases = next((group for group in (("自行车", "单车", "脚踏车"), ("电脑", "计算机"),
+                                        ("空调", "冷气机"), ("冰箱", "电冰箱")) if name in group), (name,))
+    for part in re.split(r"[。!；;\n]", text):
+        # Only the purchase clause and its immediate, unambiguous price may
+        # supply the amount. A repair bill or a second item is not its price.
+        head, *tail = re.split(r"、|,(?!\d{3}(?:[,.]\d|元|块|美元))", part.strip(), maxsplit=2)
+        match = _BUYER.match(head)
+        if not match or _PLANNED.search(head) or re.search(r"预算|预计|估计|预估", head):
+            continue
+        if _AMOUNT.search(text):
+            if _AMOUNT.search(head):
+                if any(_AMOUNT.search(t) for t in tail):
+                    continue
+            elif (not tail or not price_continuation(name, tail[0].strip())
+                  or any(_AMOUNT.search(t) for t in tail[1:])):
+                continue
+        obj = head[match.end():]
+        names = list(aliases)
+        if len(name) >= 5 and name[:2] in obj and len(terms(name) & terms(obj)) >= 2:
+            names.append(name[-2:])
+        if any((pos := obj.find(noun)) >= 0 and _END_OF_ITEM.match(obj, pos + len(noun)) for noun in names):
+            return True
+    return False
+
+
 def supported(query, text, asked, found):
     """Exclude mismatched entities and ungrounded requests before scoring relevance."""
     if any(tag not in found for tag in asked if tag.startswith(("city:", "project:", "person:"))):
         return False
     if _PRICE.search(query) and not _AMOUNT.search(text):
         return False
+    if any(tag.startswith("object:") for tag in asked):
+        if _NEGATED.search(text) or not any(
+                _AMOUNT.search(s) and any(purchase_match(t[7:], s) for t in asked if t.startswith("object:"))
+                for s in re.split(r"[。!；;\n]", text)):
+            return False
     if re.search(r"(?:几|多少)(?:次|回)", query):
         # Individual events can support a count. A bare location cannot.
         topics = {t for t in asked if t.startswith("topic:")}
         if topics and not topics.intersection(found):
             return False
-    if _COUNT.search(query):
-        aggregate = _AGGREGATE.search(query)
-        if not _NUMBER.search(text) and not (aggregate and _OCCURRED.search(text)):
-            return False
-        if aggregate and (_PLANNED.search(text) or (_ACQUIRED.search(query) and not _ACQUIRED.search(text))):
-            return False
-        if "topic:book" in asked and "topic:book" not in found:
-            return False
+    if _COUNT.search(query) and not _count_supported(query, text, asked, found):
+        return False
     if re.search(r"(?:哪一?[部本首]|具体叫|全名|片名|书名|节目名)", query) and not re.search(
             r"《.+》|叫(?:做|作)?[\w·]+|名(?:为|字是|称是)", text):
         return False
@@ -224,6 +419,25 @@ def supported(query, text, asked, found):
             and "topic:supplier" not in asked):
         return False
     return True
+
+
+def planning_topics(query):
+    """A date can name the proposed activity, not the age of a preference."""
+    if (not re.search(r"推荐|建议|适合我|比较合适|哪里好|去哪儿?好", query)
+            or not re.search(r"我|去哪|哪里|哪儿", query)
+            or re.search(r"上次|之前|以前|当时|曾经|提过|说过|推荐过|推荐了|建议过|建议了|"
+                         r"同事|朋友|家人|孩子|别人|给他|给她|替他|替她|提醒|通知|取消|改期", query)):
+        return set()
+    subject = _CALENDAR.sub(" ", query)
+    subject = re.sub(r"我(?:的|想|打算|计划|准备|喜欢|偏好|不喜欢)?|平时|一般|周末|推荐|建议|比较合适|"
+                     r"适合|可以|有没有|根据|喜好|有什|什么|能否|哪里|哪儿|去哪|一下", " ", subject)
+    return {word for word in terms(subject) if len(word) >= 2 and not word.startswith("@")}
+
+
+def relevant_preference(text, topics):
+    """Require a direct first-person preference and a shared subject beyond the date."""
+    own = re.match(r"^(?:(?:平时|通常|一般)我|我(?:平时|通常|一直|一般|比较|个人)?)(?:更喜欢|喜欢|不喜欢|偏好)", text)
+    return bool(own and topics.intersection(terms(_CALENDAR.sub(" ", text[own.end():]))))
 
 
 def background_allowed(query):

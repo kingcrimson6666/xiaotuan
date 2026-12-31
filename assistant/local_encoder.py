@@ -26,6 +26,33 @@ _MIB = 1 << 20
 _LOG = logging.getLogger(__name__)
 
 
+def _cache_credit(path, current, maximum):
+    """Bound the startup allowance for clean pages, even under early reclaim."""
+    stats = dict(row.split() for row in (path / "memory.stat").read_text().splitlines())
+    inactive = int(stats.get("inactive_file", 0))
+    dirty = int(stats.get("file_dirty", 0)) + int(stats.get("file_writeback", 0))
+    limit = 8 * _MIB
+    clean = inactive
+    if "file" in stats:
+        mapped = int(stats.get("file_mapped", 0))
+        shared = int(stats.get("shmem", 0))
+        unmapped = int(stats["file"]) - shared - mapped
+        high = (path / "memory.high").read_text().strip() if (path / "memory.high").exists() else "max"
+        margin = 0 if high == "max" else maximum - int(high)
+        clean = unmapped if margin >= 24 * _MIB else min(inactive, unmapped)
+        # With swap disabled, cold imports and vocabulary validation can be
+        # charged here in addition to the Python heap. Keep at least half the
+        # high-to-max gap in reserve. Never borrow from anonymous/kernel pages.
+        required = {"anon", "kernel", "file_dirty", "file_writeback", "shmem", "file_mapped"}
+        if (margin >= 24 * _MIB and required.issubset(stats)
+                and (path / "memory.swap.max").is_file()
+                and (path / "memory.swap.max").read_text().strip() == "0"):
+            protected = int(stats["anon"]) + int(stats["kernel"]) + shared + mapped
+            clean = min(clean, current - protected)
+            limit = min(16 * _MIB, margin // 2)
+    return max(0, min(limit, clean - dirty))
+
+
 def _pressure(*, starting=False, proc=Path("/proc"), cgroups=Path("/sys/fs/cgroup")):
     """Keep a reserve for both the host and the relay without changing either limit."""
     try:
@@ -43,19 +70,8 @@ def _pressure(*, starting=False, proc=Path("/proc"), cgroups=Path("/sys/fs/cgrou
             return False
         current = int((path / "memory.current").read_text())
         if starting:
-            # A cold hash can charge the entire word table to this cgroup. File
-            # LRU lists exclude shmem. Only subtract shmem from the type total,
-            # and cap the estimate even with early cgroup reclaim configured.
             try:
-                stats = dict(row.split() for row in (path / "memory.stat").read_text().splitlines())
-                clean = int(stats.get("inactive_file", 0))
-                if "file" in stats:
-                    unmapped = int(stats["file"]) - int(stats.get("shmem", 0)) - int(stats.get("file_mapped", 0))
-                    high = (path / "memory.high").read_text().strip() if (path / "memory.high").exists() else "max"
-                    early = high != "max" and int(high) <= int(maximum) - 24 * _MIB
-                    clean = unmapped if early else min(clean, unmapped)
-                clean -= int(stats.get("file_dirty", 0)) + int(stats.get("file_writeback", 0))
-                current -= min(8 * _MIB, max(0, clean))
+                current -= _cache_credit(path, current, int(maximum))
             except (OSError, ValueError):
                 pass
         return int(maximum) - current < (120 if starting else 9) * _MIB

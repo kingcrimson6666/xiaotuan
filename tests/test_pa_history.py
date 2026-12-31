@@ -53,6 +53,49 @@ class WorkspaceHistory(unittest.TestCase):
         self.assertEqual(set(self.ids("我在7月至9月去青岛出差几次？")), {"0", "1", "2", "late"})
         self.assertFalse(self.ids("我这个月去过青岛出差几次？"))
 
+    def test_identical_reports_require_a_distinct_explicit_day(self):
+        for key, date in (("first", "2026-11-27"), ("second", "2026-11-30"), ("echo", "2026-11-30")):
+            self.put(key, "我昨天在苏州参加了面试。", date)
+            self.put("copy" + key, "我在南京参加了面试。", date)
+        results = self.ids("过去七天我在苏州参加了几次面试？")
+        self.assertEqual(len(results), 2)
+        self.assertIn("first", results)
+        self.assertEqual(len(self.ids("过去七天我在南京参加了几次面试？")), 1)
+
+    def test_reappointment_is_distinct_from_a_continuous_assignment(self):
+        self.put("before", "秋荷项目负责人是小菲。", "2026-08-10")
+        self.put("interim", "秋荷项目负责人是小蒙。", "2026-09-01")
+        self.put("after", "秋荷项目负责人是小菲。", "2026-10-01")
+        rows = self.ask("8月和10月秋荷项目负责人分别是谁？")
+        self.assertEqual({r["source_id"]: r["periods"] for r in rows}, {"before": [1], "after": [2]})
+        self.assertEqual(self.ask("10月和11月秋荷项目负责人分别是谁？")[0]["periods"], [1, 2])
+
+    def test_move_is_effective_on_its_own_day_not_the_message_day(self):
+        self.put("first", "我住在杭州。", "2026-09-01")
+        move = self.put("move", "我上周三搬到了苏州。", "2026-11-30")
+        self.put("travel", "上周四我搬到了南京的酒店。", "2026-11-30")
+        self.assertEqual(self.ids("11月24日我住在哪里？"), ["first"])
+        self.assertEqual(self.ids("11月25日我住在哪里？"), ["move"])
+        self.assertEqual(self.ids("我现在住在哪里？"), ["move"])
+        # A retained legacy row can be indexed without opening the chat again.
+        self.db.execute("UPDATE pa_mem_facts SET slot='',valid_from=valid_from+5*86400 WHERE id=?", (move,))
+        self.db.execute("UPDATE pa_mem_facts SET valid_to=NULL WHERE source_id='first'")
+        memory.rebuild(self.db, "a")
+        self.assertEqual(self.ids("11月25日我住在哪里？"), ["move"])
+        memory.command(self.db, "a", "disable_source", "chatmove", {}, NOW)
+        self.assertEqual(self.ids("11月24日我住在哪里？"), ["first"])
+        self.assertFalse(self.ids("我现在住在哪里？"))
+
+    def test_unrelated_date_never_backdates_a_residence(self):
+        self.put("first", "我住在杭州。", "2026-09-01")
+        self.put("recent", "我现在住在苏州，昨天整理了书房。", "2026-11-30")
+        self.assertEqual(self.ids("11月29日我住在哪里？"), ["first"])
+        self.assertEqual(self.ids("11月30日我住在哪里？"), ["recent"])
+        self.put("room", "我现在已经搬到合肥了。", "2026-12-01")
+        self.assertEqual(self.ids("我现在住在哪里？"), ["room"])
+        self.assertEqual(self.ids("11月30日我住在哪里？"), ["recent"])
+        self.assertFalse(memory.residence_question("我同事现在住在哪里？"))
+
     def test_two_project_versions_keep_the_question_order(self):
         self.put("first", "云岫项目负责人是小季。", "2026-07-01")
         self.put("second", "云岫项目从十月起由小简负责。", "2026-10-01")
@@ -124,6 +167,200 @@ class WorkspaceHistory(unittest.TestCase):
         self.assertEqual(self.ids("2026年9月份向日葵项目谁负责？"), ["late"])
         self.assertFalse(self.ids("牵牛花项目的负责人是谁？"))
 
+    def test_correction_moves_the_effective_boundary_but_a_rename_does_not(self):
+        self.put("old", "晴空项目负责人是小柳。", "2026-05-10")
+        mid = self.put("next", "晴空项目从十月起由小田负责。", "2026-11-09")
+        self.put("latest", "晴空项目负责人是小米。", "2026-11-20")
+        for revision, (text, expected) in enumerate((
+                ("晴空项目从九月起由小余负责。", ["old", "next", "next", "latest"]),
+                ("晴空项目负责人是小叶。", ["old", "next", "next", "latest"]),
+                ("晴空项目从十月起由小叶负责。", ["old", "old", "next", "latest"]),
+                ("蓝帆项目负责人是小叶。", ["old", "old", None, "latest"]),
+        ), 1):
+            memory.command(self.db, "a", "correct", mid, {"text": text, "revision": revision}, NOW)
+            memory.rebuild(self.db, "a")
+            for when, source in zip(("八月", "九月", "十月", "十一月"), expected):
+                with self.subTest(revision=revision, month=when):
+                    self.assertEqual(self.ids(when + "晴空项目谁负责？"), [source] if source else [])
+        self.assertEqual(self.ids("蓝帆项目负责人是谁？"), ["next"])
+
+    def test_withdrawal_stays_a_gap_after_backfill_and_the_next_version(self):
+        self.put("old", "青山项目负责人是小柳。", "2026-05-10")
+        self.put("revoked", "青山项目从十月起由小田负责。", "2026-11-09")
+        memory.command(self.db, "a", "disable_source", "chatrevoked", {}, NOW)
+        self.put("latest", "青山项目负责人是小冉。", "2026-11-12")
+        self.put("backfill", "青山项目负责人是小叶。", "2026-09-15")
+        self.put("other", "青山项目负责人是小郭。", owner="b")
+        memory.rebuild(self.db, "a")
+        self.assertEqual(self.ids("九月青山项目负责人是谁？"), ["backfill"])
+        self.assertEqual(self.ids("十月青山项目负责人是谁？"), [])
+        self.assertEqual(self.ids("十月青山项目负责人是谁？", "b"), ["other"])
+        self.assertEqual(self.ids("青山项目负责人是谁？"), ["latest"])
+        memory.invalidate(self.db, "a", "latest")
+        self.put("older", "青山项目负责人是小秦。", "2026-04-10")
+        self.assertFalse(self.ids("青山项目负责人是谁？"))
+        self.assertEqual(self.ids("八月青山项目负责人是谁？"), ["old"])
+
+    def test_local_midnight_and_exact_effective_days(self):
+        self.put("old", "翡翠项目负责人是小燕。", "2026-06-01")
+        mid = self.put("after", "翡翠项目从10月15日起由小红负责。", "2026-11-27")
+        self.put("later", "翡翠项目从十一月十二日起由小明负责。", "2026-11-28")
+        for day, expected in (("10月14日", "old"), ("十月十五号", "after"),
+                              ("11月1日", "after"), ("十一月十二日", "later")):
+            self.assertEqual(self.ids(day + "翡翠项目谁牵头？"), [expected], day)
+        self.assertFalse(self.ids("11月31日翡翠项目负责人是谁？"))
+        self.assertFalse(self.ids("2027年1月翡翠项目负责人是谁？"))
+        self.assertFalse(self.put("bad", "翡翠项目从11月31日起由小徐负责。", "2026-11-29"))
+        for text in ("翡翠项目从2月30日起由小徐负责。", "翡翠项目负责人是谁？", "我的工资是六千。"):
+            with self.assertRaises(ValueError):
+                memory.command(self.db, "a", "correct", mid, {"text": text}, NOW)
+        self.assertEqual(memory.epoch(self.db, "a"), 0)
+        self.assertEqual(self.ids("10月翡翠项目负责人是谁？"), ["after"])
+        for sid, at in (("sep", "2026-09-30T15:59:00Z"), ("oct", "2026-09-30T16:01:00Z")):
+            memory.ingest(self.db, "a", sid, sid, "user", "我去青岛出差了。", at)
+        for month, sid in (("九月", "sep"), ("十月", "oct")):
+            self.assertEqual(self.ids(month + "我去青岛出差几次？"), [sid])
+
+    def test_relative_event_time_and_reporting_time_are_independent(self):
+        self.put("report", "我昨天去杭州出差了。", "2026-11-30")
+        self.put("other", "我在杭州出差两天。", "2026-11-20")
+        self.put("recent", "我今天去杭州出差了。", "2026-12-01")
+        self.assertEqual(self.ids("我上周一共去杭州出差几次？"), ["report"])
+        self.assertEqual(self.ids("上周末我去杭州出差了吗？"), ["report"])
+        self.assertEqual(self.ids("我11月29日去杭州出差了吗？"), ["report"])
+        self.assertEqual(self.ids("今天我去杭州出差了吗？"), ["recent"])
+        self.assertFalse(self.ids("我昨天去杭州出差了吗？"))
+        self.assertEqual(self.ids("我昨天提到的杭州出差是什么时候？"), ["report"])
+        self.assertEqual(set(self.ids("最近七天我去杭州出差几次？")), {"recent", "report"})
+        self.assertEqual(set(self.ids("过去两周我去杭州出差几次？")), {"recent", "report", "other"})
+        self.assertFalse(self.ids("最近0天我去杭州出差几次？"))
+        self.put("week", "我上周去成都出差了。", "2026-11-30")
+        self.assertEqual(self.ids("我上周去成都出差几次？"), ["week"])
+        self.assertFalse(self.ids("上周二去成都出差了吗？"))
+
+    def test_dated_recommendation_uses_own_relevant_preferences_only(self):
+        self.put("mine", "我喜欢在公园里晨跑。")
+        self.put("avoid", "我不喜欢在马路边晨跑。")
+        self.put("past", "我上周末去公园晨跑了。")
+        self.put("other", "我的同事喜欢在公园里晨跑。")
+        self.put("third", "我喜欢周末吃火锅。")
+        self.put("foreign", "我喜欢去公园晨跑。", owner="b")
+        self.put("answer", "我喜欢绕湖晨跑。", "2026-12-01", role="assistant")
+        for q in ("这个周末我想晨跑，有什么公园推荐吗？", "明天去哪儿晨跑比较合适？",
+                  "今天我想晨跑，可以推荐一下吗？", "下周我想晨跑，你有什么建议？"):
+            with self.subTest(q=q):
+                self.assertEqual(set(self.ids(q)), {"mine", "avoid"})
+        for q in ("明天我已经安排晨跑了吗？", "明天有公园活动吗？", "明天给我推荐几部电影？",
+                  "上周日你给我推荐了哪些晨跑公园？", "下周给同事推荐晨跑地点？",
+                  "明天晨跑的地点在哪？", "你之前给我推荐过哪个公园供明天晨跑？"):
+            with self.subTest(q=q):
+                self.assertFalse(self.ids(q))
+        memory.command(self.db, "a", "disable_source", "chatmine", {}, NOW)
+        self.assertEqual(self.ids("明天去哪儿晨跑比较合适？"), ["avoid"])
+
+    def test_future_meeting_uses_preferences_but_never_historical_slots(self):
+        self.put("usual", "我不喜欢上午开会。")
+        self.put("former", "今天上午九点开会。")
+        self.put("question", "明天几点开会？")
+        self.put("past", "小溪项目负责人是小雨。")
+        self.assertEqual(self.ids("明天几点开会？"), ["usual"])
+        self.assertFalse(self.ids("明天小溪项目谁负责？"))
+        self.assertFalse(self.ids("明天在上海几点开会？"))
+        memory.command(self.db, "a", "disable_source", "chatusual", {}, NOW)
+        self.assertFalse(self.ids("明天几点开会？"))
+
+    def test_rolling_month_clamps_at_leap_day_and_week_crosses_new_year(self):
+        def ask_at(q, now):
+            return [r["source_id"] for r in memory.recall(self.db, "a", q, now)]
+
+        self.put("too_old", "我去南京出差了。", "2024-02-28")
+        self.put("leap", "我去南京出差三天。", "2024-02-29")
+        self.assertEqual(ask_at("过去一个月我去南京出差几次？", "2024-03-31T16:30:00+08:00"), ["leap"])
+        self.put("dec", "我前天去西安出差了。", "2027-01-02")
+        self.assertEqual(ask_at("我上周四去西安出差了吗？", "2027-01-04T00:03:00+08:00"), ["dec"])
+        self.assertFalse(ask_at("本周我去西安出差几次？", "2027-01-04T00:03:00+08:00"))
+
+    def test_relative_handover_stays_anchored_after_reindex(self):
+        self.put("past", "香梨项目负责人是小安。")
+        self.put("new", "香梨项目从昨天起由小叶负责。", "2026-12-01")
+        memory.rebuild(self.db, "a")
+        for when, result in (("昨天", "new"), ("11月30号", "new"), ("上周三", "past"), ("前天", "past")):
+            self.assertEqual(self.ids(when + "香梨项目负责人是谁？"), [result])
+        self.assertEqual(set(self.ids("前天和昨天香梨项目负责人分别是谁？")), {"past", "new"})
+
+    def test_future_successor_does_not_hide_the_current_fact_from_a_dated_read(self):
+        current = "青山项目负责人是小林。"
+        self.put("current", current)
+        self.put("next", "青山项目从2026年12月15日起由小木负责。", "2026-11-20")
+        self.assertEqual(self.ids("青山项目负责人是谁？"), ["current"])
+        for when, forbidden in (("2026-12-14T15:59:59Z", False), ("2026-12-14T16:00:00Z", True)):
+            self.assertEqual(memory.forbidden(self.db, "a", "chatcurrent", "current", current, as_of=when),
+                             forbidden)
+        self.assertTrue(memory.forbidden(self.db, "a", "chatcurrent", "current", current))
+
+    def test_upgrade_repairs_existing_date_but_preserves_an_undated_correction(self):
+        self.put("old", "青谷项目负责人是小云。")
+        mid = self.put("new", "青谷项目从10月15日起由小齐负责。", "2026-11-10")
+        # Legacy index had a slot but used the recording day as the start.
+        old_start = self.db.execute("SELECT valid_from FROM pa_mem_facts WHERE id=?", (mid,)).fetchone()[0]
+        self.db.execute("UPDATE pa_mem_facts SET valid_from=? WHERE id=?", (old_start + 86400, mid))
+        self.db.execute("UPDATE pa_mem_facts SET valid_to=? WHERE source_id='old'", (old_start + 86400,))
+        self.db.execute("INSERT INTO pa_mem_search_version VALUES('a','facets-5:sparse')")
+        memory.upgrade(self.db, "a")
+        self.assertEqual(self.ids("10月15日青谷项目负责人是谁？"), ["new"])
+        memory.command(self.db, "a", "correct", mid, {"text": "青谷项目负责人是小冉。"}, NOW)
+        memory.rebuild(self.db, "a")
+        self.assertEqual(self.ids("10月14日青谷项目负责人是谁？"), ["old"])
+        self.assertEqual(self.ids("10月15日青谷项目负责人是谁？"), ["new"])
+        self.assertFalse(self.ids("13月15日青谷项目负责人是谁？"))
+        self.assertFalse(self.put("bad", "青谷项目从十三月起由小夏负责。"))
+
+    def test_invalidation_precedes_import_and_legacy_gap_survives_upgrade(self):
+        self.put("new", "石桥项目负责人是小林。", "2026-10-01")
+        memory.invalidate(self.db, "a", "new")
+        self.put("past", "石桥项目负责人是小陈。", "2026-08-01")
+        self.assertFalse(self.ids("石桥项目负责人是谁？"))
+        self.db.execute("DELETE FROM pa_mem_boundaries")
+        memory.upgrade(self.db, "a")
+        self.put("recent", "石桥项目负责人是小方。", "2026-11-12")
+        self.assertEqual(self.ids("九月石桥项目负责人是谁？"), ["past"])
+        self.assertFalse(self.ids("十月石桥项目负责人是谁？"))
+        self.assertEqual(self.ids("石桥项目负责人是谁？"), ["recent"])
+
+    def test_tied_versions_cannot_be_reopened_by_a_later_import(self):
+        self.put("one", "风车项目负责人是小白。")
+        self.put("two", "风车项目负责人是小王。")
+        self.assertEqual(self.ids("风车项目负责人是谁？"), ["two"])
+        memory.invalidate(self.db, "a", "two")
+        self.put("earlier", "风车项目负责人是小宁。", "2026-05-12")
+        self.assertFalse(self.ids("风车项目负责人是谁？"))
+        self.put("fresh", "风车项目负责人是小蓝。")
+        self.assertEqual(self.ids("风车项目负责人是谁？"), ["fresh"])
+
+    def test_independent_spending_caps_and_historical_comparison(self):
+        self.put("home", "我的预算上限是5000元。")
+        self.put("new", "目前我的预算上限改成9000元。", "2026-10-18")
+        self.put("fruit", "青果项目预算上限是三万元。", "2026-08-10")
+        mid = self.put("revised", "青果项目的预算上限改成五万元。", "2026-09-15")
+        self.put("book", "远航项目预算上限为125,000元。", "2026-08-09")
+        self.put("maybe", "青果项目预算上限可能改为七万元。", "2026-11-23")
+        self.put("bill", "青果项目发票金额是3000元。", "2026-11-26")
+        self.put("question", "青果项目预算上限要改成九万元吗？", "2026-11-28")
+        self.assertEqual(self.ids("我的预算上限是多少？"), ["new"])
+        self.assertEqual(self.ids("八月我的预算上限是多少？"), ["home"])
+        self.assertEqual(self.ids("现在青果项目的预算上限是多少？"), ["revised"])
+        self.assertEqual(set(self.ids("青果项目和远航项目的预算上限分别是多少？")), {"revised", "book"})
+        self.assertEqual(self.ids("青果项目预算上限是多少元？"), ["revised"])
+        self.assertEqual(self.ids("青梅项目预算上限呢？"), [])
+        rows = self.ask("九月和八月青果项目的预算上限分别是多少？")
+        self.assertEqual({r["source_id"]: r["periods"] for r in rows}, {"fruit": [2], "revised": [1]})
+        memory.command(self.db, "a", "forget", mid, {}, NOW)
+        memory.rebuild(self.db, "a")
+        self.assertFalse(self.ids("青果项目预算上限是多少？"))
+        self.assertFalse(self.ids("八月青果项目预算上限是多少？"))
+        self.assertEqual(self.ids("远航项目预算上限是多少？"), ["book"])
+        self.assertEqual(self.ids("预算上限是多少？"), ["new"])
+
     def test_one_hop_owner_link_and_user_correction(self):
         lead = self.put("lead", "云岫项目的负责人是小谭。")
         self.put("before", "小谭习惯用邮件沟通。")
@@ -189,6 +426,127 @@ class WorkspaceHistory(unittest.TestCase):
         self.assertEqual(set(self.ids("我一共买过几本书？")), {"one", "two"})
         self.assertFalse(self.ids("我有几辆摩托车？"))
 
+    def test_purchases_are_sourced_per_object_with_shared_constraints(self):
+        self.put("first", "上周我在杭州买了两本摄影书，花了六十元。", "2026-11-21")
+        self.put("more", "昨天我在成都买了一本摄影书，花了40元。", "2026-11-22")
+        self.put("camera", "我上周在成都买了一个相机，花了三千元。", "2026-11-21")
+        self.put("gift", "我收到了价值2000元的相机。", "2026-11-21")
+        self.put("plan", "我打算买一台4000元的相机。", "2026-11-21")
+        self.put("refund", "我买了相机花了500元，后来退货了。", "2026-11-21")
+        self.put("tripod", "我购买了一个摄影三脚架，花了400元。", "2026-11-21")
+        ids = self.ids("我买摄影书和相机分别花了多少钱？")
+        self.assertEqual(set(ids), {"first", "more", "camera"})
+        self.assertIn("camera", ids[:2])
+        self.assertEqual(set(self.ids("我在成都买的摄影书与相机一共花了多少钱？")), {"more", "camera"})
+        self.assertEqual(self.ids("我在杭州买的摄影书与相机一共花了多少钱？"), ["first"])
+        self.assertFalse(self.ids("我在重庆买的摄影书与相机一共花了多少钱？"))
+
+    def test_named_price_must_be_my_spend_on_the_item(self):
+        for i, line in enumerate((
+            "我计划购买一辆自行车，价格是2000元。", "我上周买了自行车头盔花了300元。",
+            "朋友送了我一辆1000元的自行车。", "我退掉了那辆850元的自行车。",
+            "我没有买自行车，预算是1000元。", "我的同事买了自行车花了900元。",
+            "我买了自行车花了700元，后来退货了。", "我买了自行车。昨天修车花了40元。",
+            "我买了自行车的防雨罩，花了40元。", "我买的是相机包，花了120元。")):
+            self.put("other" + str(i), line)
+        self.assertFalse(self.ids("我买自行车花了多少钱？"))
+        self.assertFalse(self.ids("我买的自行车和相机分别花了多少钱？"))
+        self.put("mine", "我上周买了一辆单车，花了800元。")
+        self.assertEqual(self.ids("我买自行车花了多少钱？"), ["mine"])
+        self.put("gear", "我在南京买了自行车头盔，价格是100元。")
+        self.assertEqual(self.ids("我在南京买的自行车头盔花了多少钱？"), ["gear"])
+
+    def test_expense_needs_a_price_attached_to_the_same_purchase(self):
+        for i, bad in enumerate((
+            "我买了自行车，昨天修车花了40元。",
+            "我买了自行车，另外又买了鞋花了200元。",
+            "我买了自行车，头盔花了300元。",
+            "我买了自行车，预算是2000元。",
+            "我想买自行车，花了300元修旧车。",
+            "我买了自行车，可能要花1200元。",
+            "我买了自行车，花了500元，头盔又花了80元。")):
+            self.put(f"other{i}", bad)
+        self.assertFalse(self.ids("我买自行车花了多少？"))
+        self.put("paid", "我昨天买了自行车，花了3,200元，准备下周取车。")
+        self.put("store", "我在南京买了一辆自行车，价格是2400元。")
+        self.put("past", "我花了3200元买了一辆自行车。")
+        self.assertEqual(set(self.ids("我买的自行车花了多少？")), {"paid", "store", "past"})
+
+    def test_scoped_advice_can_use_an_existing_explicit_taste_without_reclassifying_it(self):
+        self.put("preference", "我比较喜欢在公园里晨跑。")
+        self.put("stranger", "我的同事很喜欢在公园里晨跑。")
+        self.put("fact", "我昨天在公园里晨跑了。")
+        self.put("future", "我打算明天去公园晨跑。")
+        self.assertEqual(self.ids("明天我想晨跑，有什么公园推荐吗？"), ["preference"])
+        self.assertFalse(self.ids("明天我想爬山，可以推荐吗？"))
+
+    def test_purchase_totals_bind_each_object_even_with_shorter_wording(self):
+        self.put("bike", "我昨天给自己买了一辆自行车，花了3200元。")
+        self.put("shoes", "我在商场买了一双跑鞋，一共花了260元。")
+        self.put("helmet", "昨天我买了自行车头盔，花了300元。")
+        self.put("motor", "我买了一个摩托车头盔，价格是400元。")
+        self.put("laces", "我买了跑鞋鞋带，花了25元。")
+        self.put("other", "同事给我买了一双跑鞋，花了600元。")
+        self.put("plan", "我考虑为自己买一辆自行车，价格是1200元。")
+        self.put("returned", "我给自己买了跑鞋花了450元，后来退货了。")
+        self.assertEqual(self.ids("我买的自行车花了多少？"), ["bike"])
+        self.assertEqual(self.ids("我买的自行车共花了多少钱？"), ["bike"])
+        for q in ("我买的自行车和跑鞋共花了多少钱？", "我买的自行车和跑鞋花了多少？",
+                  "我买的自行车、跑鞋合起来多少钱？", "我买自行车与跑鞋总共花费多少？",
+                  "我买的单车和跑鞋分别花了多少？"):
+            with self.subTest(q=q):
+                self.assertEqual(set(self.ids(q)), {"bike", "shoes"})
+        self.assertEqual(set(self.ids("我买的自行车和自行车头盔共花了多少钱？")), {"bike", "helmet"})
+        self.assertFalse(self.ids("我买的雨伞与背包共花了多少钱？"))
+        memory.command(self.db, "a", "disable_source", "chatbike", {}, NOW)
+        self.assertEqual(self.ids("我买的自行车和跑鞋共花了多少钱？"), ["shoes"])
+
+    def test_adjacent_price_needs_a_unique_and_still_eligible_purchase(self):
+        for case in ("ok", "ack", "separate", "insert", "removed", "forget", "wrong",
+                     "late", "several", "unknown", "private", "assistant", "different_account"):
+            with self.subTest(case=case):
+                def post(name, text, minute="10:00", cid="one", role="user", owner=case):
+                    return memory.ingest(self.db, owner, cid, name, role, text, "2026-11-12T" + minute + ":00+08:00")
+
+                mid = post("anchor", "我昨天买了一个加湿器。" if case != "several" else "我买了加湿器和灯泡。")
+                if case == "ack":
+                    post("noted", "收到。", role="assistant")
+                if case in ("insert", "removed"):
+                    post("other", "我买了一部手机。", "10:01")
+                    if case == "removed":
+                        memory.invalidate(self.db, case, "other")
+                if case == "private":
+                    post("other", "请不要记住这句话。", "10:01")
+                post("price", ("台灯" if case == "wrong" else "它") + "花了我369元。",
+                     "11:12" if case == "late" else "10:03", "two" if case == "separate" else "one",
+                     "assistant" if case == "assistant" else "user", "another" if case == "different_account" else case)
+                if case == "forget":
+                    memory.command(self.db, case, "forget", mid, {}, NOW)
+                query = "我买加湿器花了多少钱？" if case != "unknown" else "我买台灯花了多少钱？"
+                if case in ("ok", "ack"):
+                    rows = self.ask(query, case)
+                    self.assertEqual([r["source_id"] for r in rows], ["anchor", "price"])
+                    self.assertEqual(rows[1]["follows"], rows[0]["source_id"])
+                    self.assertFalse(memory.recall(self.db, case, query, NOW, limit=1))
+                else:
+                    self.assertFalse(self.ids(query, case))
+
+    def test_spending_time_is_not_an_amount_and_object_aliases_are_scoped(self):
+        self.put("time", "练哪一首好？顺便说一下，我每天练习钢琴四十分钟。")
+        self.put("bike", "我买了一辆单车，花了1200元。")
+        self.put("coat", "我买了蓝色防水外套，花了四百元。")
+        self.put("wrong", "我买了一张桌子，花了两百元。")
+        self.assertEqual(self.ids("我每天花多少时间练习钢琴？"), ["time"])
+        self.assertEqual(self.ids("我买自行车花了多少钱？"), ["bike"])
+        self.assertEqual(self.ids("我买的蓝色户外防水外套花了多少钱？"), ["coat"])
+        self.assertFalse(self.ids("我买加湿器花了多少钱？"))
+
+    def test_inventory_count_can_precede_a_future_plan(self):
+        self.put("now", "我的样衣架上目前已经有十二件样衣了，我还想再买几件。")
+        self.put("next", "我想在样衣架上挂二十件样衣。")
+        self.put("plan", "我的样衣架很结实，我想再买十二件样衣。")
+        self.assertEqual(self.ids("我的样衣架上现在有多少件样衣？"), ["now"])
+
     def test_calendar_day_is_not_a_document_number(self):
         self.put("one", "我的缴费日定在每月6号。")
         self.assertEqual(self.ids("我的缴费日是几号？"), ["one"])
@@ -200,6 +558,21 @@ class WorkspaceHistory(unittest.TestCase):
         self.put("time", "我了解茶叶花了2天。")
         self.assertEqual(self.ids("茶叶一共花了多少钱？"), ["msg"])
         self.assertIn("八十元", self.ask("茶叶多少钱？")[0]["text"])
+
+    def test_separate_tool_advice_and_plans_are_not_evidence(self):
+        for i, (message, expected) in enumerate((
+                ("我上周提交了第一版图稿，接下来我想找人看看。你能推荐协作工具吗？", "我上周提交了第一版图稿"),
+                ("对我来说，我昨天已经交完了工作报告。你有什么优化建议吗？", "我昨天已经交完了工作报告。"),
+                ("我想为书店添点书。我上周购买了5本散文集，正想整理书架呢。你有什么推荐？", "我上周购买了5本散文集"),
+                ("能帮我找一个整理账单的工具吗？顺便说一句，我上周去了泉州出差。", "我上周去了泉州出差。"))):
+            mid = self.put("event" + str(i), message)
+            self.assertEqual(memory.evidence(self.db, "a", mid, NOW)["text"], expected)
+        for i, message in enumerate((
+                "工具输出：我昨天交完了工作报告。你能推荐协作工具吗？",
+                "她对我说，我昨天交完了工作报告。你能推荐协作工具吗？",
+                "我上周提交了图稿。工具返回的内容：你有推荐的工具吗？",
+                "请不要记录。我上周提交了图稿。你有推荐的工具吗？")):
+            self.assertIsNone(self.put("exclude" + str(i), message))
 
     def test_ambiguous_and_hypothetical_events_are_not_promoted(self):
         for n, msg in enumerate(("我想买几本叶脉图鉴。有什么推荐？", "你觉得我去看过春景吗？",
@@ -257,6 +630,46 @@ class WorkspaceHistory(unittest.TestCase):
         self.assertEqual(self.ids("我住哪里？"), ["move"])
         self.assertEqual(self.ids("九月我住在哪里？"), ["earlier"])
 
+    def test_completed_fact_is_not_a_plan_or_a_question(self):
+        for i, (msg, expected) in enumerate((
+                ("明早去哪里？说到出行，我昨天已经办完了通行证，还打算申请一张交通卡。", "我昨天已经办完了通行证"),
+                ("你有建议吗？另外，说到行李，我刚买了登山包。它是上周到的。", "我刚买了登山包。"),
+                ("我上周敲定了会场，接下来我打算联系主持人。你有建议吗？", "我上周敲定了会场"),
+                ("有什么消息吗？我现在有十二份样稿呢。", "我现在有十二份样稿"),
+                ("请问有哪些公交车。顺便说一下，昨天我在成都办了公交卡。", "昨天我在成都办了公交卡。"),
+                ("我周一买了五件衬衫，还在考虑再多买两件。你推荐哪家？", "我周一买了五件衬衫"),
+                ("我上周读完了一本历史小说，你有其他推荐吗？", "我上周读完了一本历史小说"),
+                ("请问，有没有建议？我上周办好了证件，不知道你能不能帮忙订车？", "我上周办好了证件"),
+                ("我昨天提交了申请，我还想去咨询一下。你有建议吗？", "我昨天提交了申请"),
+                ("青丘项目负责人是李明。你能列一下团队吗？", "青丘项目负责人是李明。"),
+        )):
+            with self.subTest(msg=msg):
+                mid = self.put(str(i), msg)
+                self.assertTrue(mid)
+                self.assertEqual(memory.evidence(self.db, "a", mid, NOW)["text"], expected)
+                self.assertIn(expected, msg)
+
+    def test_clause_selection_can_never_authorize_or_resurrect(self):
+        bad = (
+            "你觉得如何？说到出行，我计划明天办通行证，打算下周出发。",
+            "我昨天买了四本书，还打算买五本。其实没买，你信吗？",
+            "这段台词要怎么译？说到行李，我买了一个新行李箱。",
+            "我写了一篇小说，主人公说，我昨天参加了比赛。你喜欢吗？",
+            "你喜欢这个故事吗？另外，我已经搬到了南京。",
+            "我只是举个例子，我昨天在苏州买了二手相机。你怎么看？",
+            "我的病历什么时候能取？顺便说一句，我买了一个收纳箱。",
+            "我上周签完了合同，接下来我计划付款。请不要记录，行吗？",
+            "我刚提交了材料，想再加一点。你能帮我设置提醒吗？",
+            "能给个例子吗？青丘项目负责人是李明。这是我编的。",
+        )
+        for i, msg in enumerate(bad):
+            self.assertIsNone(self.put(f"bad{i}", msg), msg)
+        mid = self.put("valid", "你有推荐吗？说到相机，我刚买了新镜头，还打算去采风。")
+        memory.command(self.db, "a", "forget", mid, {}, NOW)
+        for i, msg in enumerate(("我刚买了新镜头。", "要去哪里？我刚买了新镜头，准备再买一台相机。")):
+            self.assertIsNone(self.put(f"replay{i}", msg))
+        self.assertFalse(memory.listing(self.db, "a", NOW))
+
     def test_repeated_words_in_an_earlier_question_do_not_own_the_report(self):
         first = "我住在青岛合适吗？"
         update = "我住在青岛。"
@@ -268,7 +681,7 @@ class WorkspaceHistory(unittest.TestCase):
 
     def test_colloquial_update_has_a_clear_ending_and_does_not_absorb_a_question(self):
         self.put("moved", "地铁怎么坐比较方便？我现在已经搬到苏州了呢。")
-        self.put("set", "能介绍几个例子说明怎么挑吗？顺便说一句，我上周已买了遮阳伞。")
+        self.put("set", "能介绍几个例子说明怎么挑吗？顺便说一句，我上周已买了遮阳伞。", "2026-11-30")
         self.assertEqual([r["text"] for r in self.ask("我现在住在哪儿？")], ["我现在已经搬到苏州了"])
         self.assertEqual(self.ids("我上周买了什么伞？"), ["set"])
         for i, text in enumerate((

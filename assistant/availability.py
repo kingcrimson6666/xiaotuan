@@ -10,6 +10,7 @@ _BUSY = re.compile(r"没空|抽不开身|不在|占用|出差|开会|会议|有�
 _IGNORE = re.compile(r"不出差|不用|没会|没有会|不开会|有空|是否|可能|如果|假设|打算|准备开会|计划开会|别人|[他她]要|[?？]|吗")
 _CANCEL = re.compile(r"取消|撤销|不去了|不用开会")
 _MOVE = re.compile(r"改到|改为|提前到|延期至|推迟到|改成|挪到|换到|延到")
+_LENGTH = re.compile(r"(?:持续|时长|开|约为)\s*([\d一二两三四五六七八九十半个]+(?:小时|分钟|刻钟))")
 _PERIOD = re.compile(r"上午|早上|下午|晚上|中午|全天")
 _RANGES = {"上午": (8, 12), "早上": (6, 12), "下午": (12, 18), "晚上": (18, 24), "中午": (11, 14)}
 
@@ -68,7 +69,7 @@ def _interval(day, text, found):
         return _hour(day, start), _hour(day, end)
     start = wall(day, *clock_value(found[0]))
     if len(found) == 1:
-        period = re.search(r"(?:持续|时长|开|约为)\s*([\d一二两三四五六七八九十半个]+(?:小时|分钟|刻钟))", text)
+        period = _LENGTH.search(text)
         # A start without an explicit end holds a single advisory hour.
         minutes = duration(period[1]) if period else 60
         end = start + timedelta(minutes=minutes)
@@ -91,6 +92,19 @@ def parse(text, now):
         return []
     return [(start.timestamp(), end.timestamp()) for day in days
             if (pair := _interval(day, text, found)) for start, end in (pair,)]
+
+
+def explicit_interval(text, recorded, start, stop):
+    """Check the stored block against an explicit range, never an advisory default."""
+    text = _MOVE.split(text, maxsplit=1)[-1]
+    text = re.split(r"提前|会后|散会后|提醒|通知", text, maxsplit=1)[0]
+    found = clocks(text)
+    if len(found) != 2 and not (len(found) == 1 and _LENGTH.search(text)):
+        return False
+    try:
+        return (start, stop) in parse(text, instant(recorded))
+    except (ValueError, OverflowError):
+        return False
 
 
 def observe(db, account, source, text, now, protected=()):

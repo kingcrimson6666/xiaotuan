@@ -164,6 +164,56 @@ class TurnPlan(unittest.TestCase):
         self.say("取消明天上午10点到11点的会议")
         self.assertFalse(self.ask("我明天有哪些会议？")["已登记安排"])
 
+    def test_in_progress_meetings_need_a_confirmed_end_and_live_sources(self):
+        self.say("海风项目周五14点到15点开会。")
+        self.say("竹林项目周五14点有会。", "另一个")
+        self.say("周五16点到17点开会。", "之后")
+        self.f.set_time(at(6, "14:15"))
+        query = "我今天有哪些会议？"
+        rows = self.ask(query)["已登记安排"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["时间"], "11-06 14:00–15:00 按计划进行中")
+        self.assertIn("海风", rows[0]["事项"])
+        self.assertIn("16:00", rows[1]["时间"])
+        self.assertNotIn("竹林", str(rows))
+        self.assertIn("按计划进行中", self.report()["text"])
+        self.f.set_time(at(6, "15:00"))
+        self.assertEqual(len(self.ask(query)["已登记安排"]), 1)
+        self.assertNotIn("进行中", self.report()["text"])
+        self.assertFalse(self.f.active_triggers())
+
+    def test_rescheduled_meeting_in_progress_keeps_its_end_and_no_extra_alerts(self):
+        self.say("海风项目周五10点到11点开会，提前20分钟提醒我，会后15分钟提醒我整理材料。")
+        self.say("海风项目那场会议改到周五14点", "改期")
+        self.f.restart()
+        self.f.set_time(at(6, "14:15"))
+        original = self.f.active_triggers()
+        rows = self.ask("今天我有哪些会议？")["已登记安排"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("14:00–15:00", rows[0]["时间"])
+        self.assertNotIn("整理材料", str(rows))
+        self.assertIn("15:15", str(self.ask("今天有哪些安排？")["已登记安排"]))
+        self.assertEqual(original, self.f.active_triggers())
+        self.f.cmd("disable_source", self.f.child("改期"))
+        self.f.restart()
+        self.assertFalse(self.ask("今天我有哪些会议？")["已登记安排"])
+        self.assertNotIn("14:00", self.report()["text"])
+        self.assertFalse(self.f.active_triggers())
+
+    def test_midnight_and_passive_edits_do_not_drop_confirmed_appointments(self):
+        self.say("周五上午十点到十一点开会。")
+        self.say("周五上午十点到十一点的会议改到周五14点到15点", "改期")
+        self.say("周五晚上23点到次日凌晨1点开会", "夜班")
+        self.f.set_time(at(6, "14:01"))
+        self.assertIn("14:00–15:00", self.report()["text"])
+        self.assertIn("跨日安排", self.report("evening")["text"])
+        self.f.set_time(at(7, "00:30"))
+        rows = self.ask("今天我有哪些会议？")["已登记安排"]
+        self.assertEqual([e["时间"] for e in rows], ["11-06 23:00–11-07 01:00 按计划进行中"])
+        self.f.set_time(at(7, "01:00"))
+        self.assertFalse(self.ask("今天我有哪些会议？")["已登记安排"])
+        self.assertFalse(self.f.active_triggers())
+
     def test_preparation_offer_never_hides_a_meeting_or_blocks_its_cancellation(self):
         self.say("青石项目周五上午九点有评审会。")
         card, = self.say("青石项目议程还没定。", "准备")

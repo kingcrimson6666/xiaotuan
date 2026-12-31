@@ -2,13 +2,15 @@
 import hashlib
 import heapq
 import math
+from bisect import bisect_right
 from collections import Counter
 import re
 import uuid
 
 from . import memory_facets, word_vectors
-from .memory_rules import (classify, events_in_period, month, normalize, periods, private, profile_terms, report_surface,
-                           sanitize, sensitive, stamp, stated_fact, terms, without_directions)
+from .memory_rules import (calendar_start, classify, events_in_period, normalize, periods, private, profile_terms, report_surface,
+                           move_prefix, residence_question, residence_start, sanitize, sensitive, stamp, stated_fact, terms,
+                           without_directions)
 
 
 _SCHEMA = """
@@ -31,6 +33,9 @@ CREATE TABLE IF NOT EXISTS pa_mem_facts(
  PRIMARY KEY(account,id), UNIQUE(account,source_id),
  FOREIGN KEY(account,source_id) REFERENCES pa_mem_sources(account,source_id));
 CREATE INDEX IF NOT EXISTS pa_mem_timeline ON pa_mem_facts(account,slot,valid_from);
+CREATE TABLE IF NOT EXISTS pa_mem_boundaries(
+ account TEXT NOT NULL, slot_digest TEXT NOT NULL, at REAL NOT NULL,
+ PRIMARY KEY(account,slot_digest,at));
 CREATE INDEX IF NOT EXISTS pa_mem_recency ON pa_mem_facts(account,valid_from);
 CREATE INDEX IF NOT EXISTS pa_mem_recorded ON pa_mem_sources(account,julianday(at));
 CREATE TABLE IF NOT EXISTS pa_mem_terms(
@@ -94,17 +99,20 @@ def _digests(account, text):
                  for version in (value, core, core + "。", core + ".", core + "!"))
 
 
-def forbidden(db, account, cid, source_id, text):
+def forbidden(db, account, cid, source_id, text, *, as_of=None):
     if not sanitize(text) or private(text):
         return True
     sid = _canonical(db, account, source_id)
+    point = stamp(as_of).timestamp() if as_of is not None else None
     return bool(db.execute("""SELECT 1 FROM pa_mem_rules WHERE account=? AND
         ((kind='cid' AND key=?) OR (kind='digest' AND key IN (?,?,?,?,?)))
         UNION ALL SELECT 1 FROM pa_mem_sources s WHERE account=? AND source_id=? AND blocked=1
           AND NOT EXISTS (SELECT 1 FROM pa_mem_facts f WHERE f.account=s.account AND f.source_id=s.source_id
                           AND f.revision>1 AND f.text=?)
-        UNION ALL SELECT 1 FROM pa_mem_facts WHERE account=? AND source_id=? AND valid_to IS NOT NULL""",
-        (account, cid, *_digests(account, text), account, sid, text, account, sid)).fetchone())
+        UNION ALL SELECT 1 FROM pa_mem_facts WHERE account=? AND source_id=? AND
+          (valid_from>? OR (valid_to IS NOT NULL AND (? IS NULL OR valid_to<=?)))""",
+        (account, cid, *_digests(account, text), account, sid, text, account, sid,
+         point, point, point)).fetchone())
 
 
 def _bump(db, account):
@@ -115,6 +123,9 @@ def _bump(db, account):
 def invalidate(db, account, source_id):
     """Invalidate one deleted source without invalidating independent evidence."""
     sid = _canonical(db, account, source_id)
+    for slot, start in db.execute("SELECT slot,valid_from FROM pa_mem_facts WHERE account=? AND source_id=?",
+                                  (account, sid)):
+        _withdraw(db, account, slot, start)
     db.execute("UPDATE pa_mem_sources SET blocked=1 WHERE account=? AND source_id=?", (account, sid))
     db.execute("""DELETE FROM pa_mem_vectors WHERE account=? AND id IN
                   (SELECT id FROM pa_mem_facts WHERE account=? AND source_id=?)""", (account, account, sid))
@@ -142,21 +153,46 @@ def _index(db, account, mid, text, slot, scope, *, semantic=True):
 
 
 def rebuild(db, account):
+    # Older databases have no separate withdrawal boundaries. Recover only gaps
+    # visible in the retained intervals, without reading a revoked conversation.
+    gaps = db.execute("""SELECT slot,valid_to FROM pa_mem_facts f WHERE account=?
+        AND slot<>'' AND valid_to IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM pa_mem_facts g WHERE g.account=f.account AND g.slot=f.slot
+            AND g.valid_from=f.valid_to)""", (account,))
+    for slot, stop in gaps:
+        _withdraw(db, account, slot, stop)
     db.execute("DELETE FROM pa_mem_terms WHERE account=?", (account,))
     db.execute("DELETE FROM pa_mem_vectors WHERE account=?", (account,))
     changed = set()
-    rows = db.execute("""SELECT f.id,f.text,f.slot,f.scope,s.role,s.at,f.expires FROM pa_mem_facts f
+    rows = db.execute("""SELECT f.id,f.text,f.slot,f.scope,s.role,s.at,f.expires,f.valid_from,f.valid_to
+        FROM pa_mem_facts f
         JOIN pa_mem_sources s USING(account,source_id) WHERE f.account=? ORDER BY f.rowid""", (account,))
-    for mid, text, slot, scope, role, at, expires in rows:
-        # Upgrade durable assignment facts only. Never re-ingest raw chats or retired data.
-        if (not slot or slot.startswith("lead:")) and role == "user" and expires is None and "项目" in text:
+    for mid, text, slot, scope, role, at, expires, previous, stop in rows:
+        # Only reclassify already retained durable statements, never raw chats.
+        financial = "预算" in text or "报价" in text
+        tagged = (not slot or slot.startswith("lead:")) and ("项目" in text or financial)
+        tagged = tagged or (not slot and "搬" in text and bool(move_prefix(text)))
+        if role == "user" and expires is None and previous != stop and (slot == "home" or tagged):
             info = classify(text, role)
-            if info and info[2].startswith("lead:") and info[2] != slot:
-                slot = info[2]
-                start = _effective(text, stamp(at), slot)
-                db.execute("UPDATE pa_mem_facts SET slot=?,kind=?,valid_from=? WHERE account=? AND id=?",
-                           (slot, info[0], start.timestamp(), account, mid))
-                changed.add(slot)
+            if info and (info[2].startswith(("lead:", "budget-limit", "computer-budget", "computer-quote"))
+                         or (info[2] == "home" and slot in ("", "home"))):
+                recorded = stamp(at)
+                try:
+                    start = _effective(text, recorded, info[2])
+                except (ValueError, OverflowError):
+                    _index(db, account, mid, text, slot, scope, semantic=True)
+                    continue
+                # An undated correction retains its original effective date. Never
+                # move a historical version past an existing withdrawal boundary.
+                begin = previous if start is recorded else start.timestamp()
+                if (slot != info[2] or previous != begin) and (stop is None or begin < stop):
+                    if slot and slot != info[2]:
+                        _withdraw(db, account, slot, previous)
+                        changed.add(slot)
+                    slot = info[2]
+                    db.execute("UPDATE pa_mem_facts SET slot=?,kind=?,valid_from=? WHERE account=? AND id=?",
+                               (slot, info[0], begin, account, mid))
+                    changed.add(slot)
         _index(db, account, mid, text, slot, scope, semantic=role == "user")
     for slot in changed:
         _timeline(db, account, slot)
@@ -165,7 +201,7 @@ def rebuild(db, account):
 
 def _version():
     selected = word_vectors.model()
-    return "facets-5:" + (selected[1] if selected else "sparse")
+    return "facets-6:" + (selected[1] if selected else "sparse")
 
 
 def upgrade(db, account):
@@ -175,19 +211,35 @@ def upgrade(db, account):
 
 
 def _effective(text, recorded, slot):
-    if slot.startswith("lead:"):
-        return month(memory_facets.effective_from(text), recorded)
-    return month(text, recorded) if slot == "home" else recorded
+    if slot.startswith(("lead:", "budget-limit")):
+        return calendar_start(memory_facets.effective_from(text), recorded)
+    return residence_start(text, recorded) if slot == "home" else recorded
+
+
+def _withdraw(db, account, slot, start):
+    """A withdrawal ends prior versions, even if they are imported later."""
+    if slot:
+        db.execute("INSERT OR IGNORE INTO pa_mem_boundaries VALUES(?,?,?)",
+                   (account, _fingerprint(account, slot), start))
 
 
 def _timeline(db, account, slot):
     if not slot:
         return
-    rows = db.execute("""SELECT id,valid_from FROM pa_mem_facts WHERE account=? AND slot=?
+    cuts = [r[0] for r in db.execute("""SELECT at FROM pa_mem_boundaries
+            WHERE account=? AND slot_digest=? ORDER BY at""", (account, _fingerprint(account, slot)))]
+    rows = db.execute("""SELECT id,valid_from,valid_to FROM pa_mem_facts WHERE account=? AND slot=?
                          ORDER BY valid_from DESC,rowid DESC""", (account, slot)).fetchall()
     end = None
-    for mid, start in rows:
-        db.execute("UPDATE pa_mem_facts SET valid_to=? WHERE account=? AND id=?", (end, account, mid))
+    for mid, start, previous in rows:
+        pos = bisect_right(cuts, start)
+        if pos < len(cuts) and (end is None or cuts[pos] < end):
+            end = cuts[pos]
+        # Do not revive a superseded tie when the winning source disappeared.
+        if previous == start and pos and cuts[pos - 1] == start:
+            end = start
+        if previous != end:
+            db.execute("UPDATE pa_mem_facts SET valid_to=? WHERE account=? AND id=?", (end, account, mid))
         end = start
 
 
@@ -242,7 +294,10 @@ def ingest(db, account, cid, source_id, role, text, at):
         return
     kind, scope, slot, clue = info
     recorded = stamp(at)
-    start = _effective(clean, recorded, slot)
+    try:
+        start = _effective(clean, recorded, slot)
+    except (ValueError, OverflowError):
+        return
     expires = recorded.timestamp() + 14 * 86400 if clue else None
     if clue:
         slot = ""
@@ -363,12 +418,43 @@ def _related(db, account, clock, t, query, asked, anchor):
     return [r for _, r in result[:2]]
 
 
-def _assignment_at(db, account, project, role, point, now):
+def _version_at(db, account, slot, point, now):
     """Use the existing account/slot/time index even for facts older than the vector window."""
     return db.execute(f"""SELECT {_FIELDS} FROM {_JOIN}
         WHERE {_CURRENT} AND f.slot=? AND s.role='user' AND (s.blocked=0 OR f.revision>1)
         ORDER BY f.valid_from DESC, f.rowid DESC LIMIT 1""",
-        (account, point, point, now, f"lead:{project}:{role}")).fetchall()
+        (account, point, point, now, slot)).fetchall()
+
+
+def _price_after(db, account, item, subject, clock, exclude_cid):
+    """A brief, adjacent price report can explain one explicit purchase.
+
+    Check the source stream *before* testing eligibility. Even a deleted or
+    unindexed intervening message is a barrier, not a row to skip over.
+    """
+    if item["cid"] == exclude_cid or item["revision"] != 1:
+        return None
+    following = db.execute("""SELECT s.source_id, s.blocked, s.role, s.at, f.id, f.text, f.revision
+        FROM pa_mem_sources s LEFT JOIN pa_mem_facts f USING(account,source_id)
+        WHERE s.account=? AND s.cid=? AND s.rowid>(
+            SELECT rowid FROM pa_mem_sources WHERE account=? AND source_id=?)
+        ORDER BY s.rowid LIMIT 2""", (account, item["cid"], account, item["source_id"]))
+    start = stamp(item["at"])
+    for sid, blocked, role, at, mid, text, revision in following:
+        when = stamp(at)
+        if (blocked or not mid or revision != 1 or when > clock or not 0 <= (when - start).total_seconds() <= 1800
+                or forbidden(db, account, item["cid"], sid, text, as_of=clock)):
+            return None
+        if role == "assistant" and re.fullmatch(r"(?:好|好的|收到|了解|知道了)[。！! ]*", text):
+            continue
+        if role != "user" or not memory_facets.price_continuation(subject, normalize(text)):
+            return None
+        row = db.execute(f"""SELECT {_FIELDS} FROM {_JOIN}
+            WHERE f.account=? AND f.id=? AND f.slot='' AND f.expires IS NULL""", (account, mid)).fetchone()
+        if row:
+            return _public(row)
+        return None
+    return None
 
 
 def _semantic_hints(db, account, query, ranker):
@@ -397,11 +483,28 @@ def _spread(ranked, groups=()):
     for pair in ranked:
         cid = pair[1]["cid"]
         if groups:
-            found = memory_facets.facets(pair[1]["text"])
+            found = memory_facets.matched_facets(normalize(pair[1]["text"]), groups)
             cid = tuple(frozenset(found & group) for group in groups)
         (repeats if cid in seen else first).append(pair)
         seen.add(cid)
     return first + repeats
+
+
+def _duplicate_key(item, family, query, multiple):
+    text = normalize(item["text"])
+    if isinstance(family, tuple):
+        # An earlier value can become valid again after an intervening change.
+        return text, family
+    if multiple and not family and item["role"] == "user" and memory_facets.companion_event(query, text):
+        try:
+            dates = periods(text, stamp(item["at"]))
+        except (ValueError, OverflowError):
+            dates = ()
+        # Do not count a repeated assertion as a new occurrence merely because
+        # the user sent it twice. Only a distinct, explicit day separates them.
+        if len(dates) == 1 and dates[0][1] - dates[0][0] == 86400:
+            return text, dates[0][0]
+    return text
 
 
 def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
@@ -411,15 +514,30 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
             or re.fullmatch(r"(?:请问|你好[, ]*)?你(?:到底|究竟)?(?:是谁|叫什么(?:名字)?|能做什么)[呀啊吗?!。 ]*", q)):
         return []
     clock = stamp(now)
-    intervals = periods(q, clock)
-    snapshots = tuple(min(clock.timestamp(), b - .001) for _, b in intervals)
-    t = max(snapshots, default=clock.timestamp())
+    try:
+        intervals = periods(q, clock)
+    except (ValueError, OverflowError):
+        return []
+    snapshots = tuple(min(clock.timestamp(), b - .001) if a <= clock.timestamp() else -math.inf
+                      for a, b in intervals)
     tokens = terms(q)
+    future = bool(snapshots and max(snapshots) == -math.inf)
+    advice = set()
+    if len(intervals) == 1 and intervals[0][1] > clock.timestamp() and "@meeting" not in tokens:
+        advice = memory_facets.planning_topics(q)
+    if future or advice:
+        if "@meeting" not in tokens and not advice:
+            return []
+        # For planning, the requested date belongs to the proposed activity.
+        # The agenda supplies actual appointments. Only current tastes can guide advice.
+        snapshots = intervals = ()
+    t = max(snapshots, default=clock.timestamp())
     # Product, order and document identifiers are stronger than generic topic words.
     references = {word for word in tokens if word.isascii() and len(word) >= 5
                   and re.search("[a-z]", word) and re.search("[0-9]", word)}
     asked = memory_facets.facets(q)
     groups = memory_facets.alternatives(q, asked)
+    purchase = memory_facets.purchase_name(q) if not groups else ""
     for group in groups:
         asked.update(group)
     project = memory_facets.project(q)
@@ -432,19 +550,34 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
         r"(?:说|推荐|提到|建议|写|回答|介绍|列|提供|给出)|之前的回答|your answer|you recommended", q))
     comparison = len(snapshots) > 1
     multiple = comparison or memory_facets.multiple(q)
-    events = (intervals if (multiple or re.search(r"出差|出行|旅行|参加|去过|去了|做了|看过|买[过了]|完成|发生", q))
+    by_record = bool(re.search(r"聊过|聊了|提过|提到|说过|说了|问过|发过的消息|写下|记下", q))
+    events = (intervals if (by_record or multiple or re.search(
+                r"出差|出行|旅行|参加|去过|去了|做了|看过|买[过了]|完成|发生|昨天|昨日|前天|今天|昨晚|"
+                r"上上?(?:个)?(?:周|星期|礼拜)|(?:这|本)周|(?:过去|最近|近).{1,4}(?:天|周|个月)", q))
               and not re.search(r"月(?:份)?(?:开始|以来|起|之前|之后|前|后)", q) else ())
     required = tokens & {"@quote", "@payment", "@home"}
-    # A single named role has a unique effective version. Keep the ordinary
-    # evidence and subject checks below, including exclusion of the current turn.
-    exact = []
-    if (project and requested_role and asked == {"project:" + project, "topic:lead"}
-            and not (multiple or groups or required or include_answers or references)):
-        exact = _assignment_at(db, account, project, requested_role, t, clock.timestamp())
+    # Find each explicit subject at each requested date via the timeline index.
+    # A missing version cannot be substituted by a similar project or role.
+    projects = sorted(tag[8:] for tag in asked if tag.startswith("project:"))
+    dimensions = {tag for tag in asked if not tag.startswith("project:")}
+    exact, slots = [], []
+    if required == {"@home"} and not (by_record or include_answers or references) and residence_question(q):
+        slots = ["home"]
+    elif not (required or include_answers or references):
+        if projects and requested_role and dimensions == {"topic:lead"}:
+            slots = [f"lead:{name}:{requested_role}" for name in projects]
+        elif re.search(r"预算(?:上限|限额)", q) and not dimensions:
+            if not projects and "项目" in q:
+                return []
+            personal_slot = "computer-budget" if re.search("换机|电脑|笔记本", q) else "budget-limit"
+            slots = ["budget-limit:" + name for name in projects] or [personal_slot]
+    if slots:
+        exact = [row for point in snapshots or (t,) for slot in slots
+                 for row in _version_at(db, account, slot, point, clock.timestamp())]
         if not exact:
-            # A nearby name, a different role or a withdrawn record cannot fill this slot.
             return []
-    recalled = not exact and not references and not required and not sensitive(q) and memory_facets.background_allowed(q)
+    recalled = (not future and not advice and not exact and not references and not required
+                and not sensitive(q) and memory_facets.background_allowed(q))
     dense = word_vectors.similar(db, account, q) if recalled else {}
     sentences = _semantic_hints(db, account, q, ranker) if recalled and len(q) <= 112 else {}
     preferred = _strongest(sentences, .50, .032)
@@ -457,12 +590,22 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
     short = {*dense, *(mid for mid, rev in sentences)}
     candidates = exact or _candidates(db, account, clock, t, keys, short, include_answers,
                                       history=snapshots, events=bool(events))
-    ranked = []
+    ranked, companions = [], []
+    followup_budget = 6
     for row in candidates:
         item = _public(row)
         slot, scope = item["slot"], item["scope"]
         text = normalize(item["text"])
-        if events and not slot and not events_in_period(text, item["at"], events):
+        if future or advice:
+            if item["role"] != "user":
+                continue
+            if advice:
+                if (item["kind"] not in ("fact", "preference") or scope or slot or item["expires"]
+                        or not memory_facets.relevant_preference(text, advice)):
+                    continue
+            elif item["kind"] != "preference" or scope != "会议":
+                continue
+        if events and (by_record or not slot) and not events_in_period(text, item["at"], events, by_record=by_record):
             continue
         if (exclude_cid and item["cid"] == exclude_cid and text in q) or sensitive(text) - sensitive(q):
             continue
@@ -472,21 +615,29 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
                 continue
             score = 6 if project_match else 2 if scope == "global" else 4
         else:
-            matches = terms(text) & tokens
+            if (purchase and not memory_facets.purchase_match(purchase, text)) or memory_facets.price_continuation("", text):
+                continue
+            matches = terms(text) & (advice or tokens)
             if slot == "home" and "@home" in tokens:
                 matches.add("@home")
             if required - matches or (references and not references.intersection(matches)):
                 continue
-            found = memory_facets.facets(text)
-            required_tags = asked
-            if groups:
-                if any(not found.intersection(group) for group in groups):
-                    continue
-                required_tags = asked.copy()
-                for group in groups:
-                    required_tags.difference_update(group - found)
-            if not memory_facets.supported(q, text, required_tags, found):
+            found = memory_facets.matched_facets(text, groups)
+            required_tags = memory_facets.required_facets(asked, found, groups) if groups else asked
+            if required_tags is None:
                 continue
+            if not memory_facets.supported(q, text, required_tags, found):
+                subject = memory_facets.priced_subject(q, text) if followup_budget else ""
+                if not subject or slot or item["role"] != "user" or item["expires"]:
+                    continue
+                followup_budget -= 1
+                price = _price_after(db, account, item, subject, clock, exclude_cid)
+                if not price:
+                    continue
+                combined = text.rstrip(_ENDINGS) + "," + normalize(price["text"])
+                if not memory_facets.supported(q, combined, required_tags, found):
+                    continue
+                item["_price"] = price
             semantic = dense.get(row["id"], 0)
             key = (row["id"], row["revision"])
             confidence = sentences.get(key, 0)
@@ -508,6 +659,15 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
                 score = 14
             else:
                 if not (matches or overlap or related):
+                    # An aggregate can span events described in different words.
+                    # Reserve weak semantic hints for *other* threads after a
+                    # direct match, without changing the winner or admitting
+                    # ineligible dates, withdrawn sources or inferred amounts.
+                    if (multiple and personal and not groups and not slot and not item["expires"]
+                            and item["role"] == "user" and confidence >= max(.46, best - .21)
+                            and memory_facets.companion_event(q, text)):
+                        item["semantic_only"] = True
+                        companions.append((confidence, item))
                     continue
                 if not overlap and not required and not references and not related and len(matches) == 1:
                     single = next(iter(matches))
@@ -548,23 +708,44 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
         ranked = [(s, r) for s, r in ranked if s >= threshold or r["slot"].startswith(("style:", "format:"))]
         if multiple:
             ranked = _spread(ranked, groups)
+            if companions and any(not r.get("semantic_only") and not r["slot"] for _, r in ranked):
+                taken = {r["cid"] for _, r in ranked}
+                extra = 0
+                for pair in sorted(companions, key=lambda p: -p[0]):
+                    if pair[1]["cid"] not in taken:
+                        taken.add(pair[1]["cid"])
+                        ranked.append(pair)
+                        extra += 1
+                        if extra == 2:
+                            break
     budget = 1200
     texts = set()
     for _, item in ranked:
-        family = item["slot"] if item["slot"].startswith("lead:") else item["slot"].partition(":")[0]
-        if comparison and (family == "home" or family.startswith("lead:")):
+        slot = item["slot"]
+        family = slot.partition(":")[0] if slot.startswith(("style:", "format:")) else slot
+        if comparison and (family in ("home", "computer-budget", "computer-quote") or family.startswith(("lead:", "budget-limit"))):
             family = (family, item["valid_from"])
             item["periods"] = [n for n, point in enumerate(snapshots, 1)
                                if item["valid_from"] <= point and (item["valid_to"] is None or item["valid_to"] > point)]
-        normalized = normalize(item["text"])
-        if (family and family in seen) or normalized in texts:
+        identity = _duplicate_key(item, family, q, multiple)
+        if (family and family in seen) or identity in texts:
             continue
-        texts.add(normalized)
+        price = item.pop("_price", None)
+        if price:
+            if (len(chosen) + 2 > min(limit, 40) or budget < len(item["text"]) + len(price["text"])
+                    or any(x["id"] == price["id"] for x in chosen)):
+                continue
+            price["follows"] = item["source_id"]
+        texts.add(identity)
         seen.add(family)
         item["ambiguous"] = bool(named and len(ranked) > 1)
         item["text"] = item["text"][:min(500, budget)]
         budget -= len(item["text"])
         chosen.append(item)
+        if price:
+            texts.add(normalize(price["text"]))
+            budget -= len(price["text"])
+            chosen.append(price)
         if len(chosen) == min(limit, 40) or budget <= 0:
             break
     return chosen
@@ -621,8 +802,14 @@ def command(db, account, action, target_id, payload, now):
              fact["text"].rstrip(_ENDINGS), fact["slot"], action)).fetchall()
         if action == "correct":
             text = sanitize(payload.get("text")) if isinstance(payload, dict) else ""
-            if not text or len(text) > 2000:
+            info = classify(text, "user") if text and len(text) <= 2000 else None
+            if not info or info[3]:
                 raise ValueError("纠正内容无效")
+            kind, scope, slot = info[:3]
+            # Validate a proposed day before recording a tombstone or changing an index.
+            recorded = stamp(fact["at"])
+            effective = _effective(text, recorded, slot)
+            start = fact["valid_from"] if effective is recorded else effective.timestamp()
     else:
         raise ValueError("不支持的记忆操作")
     rows = _with_echoes(db, account, rows, disabling=action == "disable_source")
@@ -640,16 +827,22 @@ def command(db, account, action, target_id, payload, now):
         db.execute("DELETE FROM pa_mem_terms WHERE account=? AND id=?", (account, mid))
         db.execute("DELETE FROM pa_mem_vectors WHERE account=? AND id=?", (account, mid))
         if action == "correct" and mid == target_id:
-            info = classify(text, "user")
-            kind, scope, slot = info[:3] if info else (row["kind"], row["scope"], row["slot"])
+            if slot != row["slot"]:
+                _withdraw(db, account, row["slot"], row["valid_from"])
             db.execute("""UPDATE pa_mem_facts SET text=?,kind=?,scope=?,slot=?,verified_at=?,
-                          valid_to=CASE WHEN slot=? THEN valid_to ELSE NULL END,
+                          valid_from=?,valid_to=NULL,
                           expires=NULL,revision=revision+1 WHERE account=? AND id=?""",
-                       (text, kind, scope, slot, now, slot, account, mid))
+                       (text, kind, scope, slot, now, start, account, mid))
             _index(db, account, mid, text, slot, scope)
-            _timeline(db, account, slot)
         else:
+            if action == "forget" and row["slot"]:
+                db.execute("DELETE FROM pa_mem_boundaries WHERE account=? AND slot_digest=?",
+                           (account, _fingerprint(account, row["slot"])))
+            elif action != "forget":
+                _withdraw(db, account, row["slot"], row["valid_from"])
             db.execute("DELETE FROM pa_mem_facts WHERE account=? AND id=?", (account, mid))
+    if action == "correct":
+        _timeline(db, account, slot)
     _bump(db, account)
     return {"action": action, "id": target_id, "privacy_epoch": epoch(db, account),
             "source_ids": [r["source_id"] for r in rows], "retained_chat": True}

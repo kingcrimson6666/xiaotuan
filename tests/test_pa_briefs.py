@@ -93,6 +93,80 @@ class Briefs(unittest.TestCase):
         self.put("stop", "我已放弃换机")
         self.assertNotIn("低于预算", self.brief()["text"])
 
+    def test_proactive_price_comparison_never_uses_suffixes_or_other_scopes(self):
+        self.put("budget", "请记住换机预算上限为6,000元")
+        self.put("grant", "帮我关注换机报价")
+        for index, text in enumerate((
+                "新电脑报价5,39元", "新电脑报价为6000元到6500元", "新电脑报价可能是7000元",
+                "云桥项目采购电脑报价4000元", "新电脑报价6700美元", "新电脑报价5200.501元",
+                "新电脑报价原价5600元，促销价5000元", "电脑报价待定，定金500元",
+        )):
+            self.put(f"unclear{index}", text)
+            self.assertNotIn("可选下一步", self.brief()["text"], text)
+        self.put("price", "新电脑报价5,390元")
+        self.assertIn("低于预算 610 元", self.brief()["text"])
+        self.put("quote", "新电脑报价5200.50元")
+        self.put("irrelevant", "项目报价是2000元")
+        self.assertIn("低于预算 799.50 元", self.brief()["text"])
+        self.put("update", "换机预算上限改成5200.25元")
+        self.assertIn("高于预算 0.25 元", self.brief()["text"])
+        self.assertCountEqual(self.brief()["sources"], ["quote", "update", "grant"])
+        memory.invalidate(self.db, "a", "update")
+        memory.rebuild(self.db, "a")
+        self.assertNotIn("可选下一步", self.brief()["text"])
+
+    def test_corrected_prices_and_grants_keep_separate_authority(self):
+        self.put("budget", "请记住换机预算上限为6000元")
+        self.put("grant", "帮我关注换机报价")
+        self.put("quote", "新电脑报价5000元")
+        self.assertIn("低于预算 1000 元", self.brief()["text"])
+
+        def correct(source, value):
+            fact = next(f for f in memory.listing(self.db, "a", NOW) if f["source_id"] == source)
+            memory.command(self.db, "a", "correct", fact["id"],
+                           {"revision": fact["revision"], "text": value}, NOW)
+
+        correct("quote", "新电脑报价5050元")
+        self.assertIn("低于预算 950 元", self.brief()["text"])
+        correct("budget", "换机预算上限7500元")
+        self.assertIn("低于预算 2450 元", self.brief()["text"])
+        self.assertNotIn("5000", self.brief()["text"])
+        self.assertCountEqual(self.brief()["sources"], ["grant", "budget", "quote"])
+        # A price correction cannot repair missing evidence, or grant permission.
+        self.db.execute("UPDATE records SET conversation_id='other' WHERE id='quote'")
+        self.assertNotIn("可选下一步", self.brief()["text"])
+        self.db.execute("UPDATE records SET conversation_id='c' WHERE id='quote'")
+        self.put("stop", "我已放弃换机")
+        self.assertNotIn("可选下一步", self.brief()["text"])
+
+    def test_retired_quote_does_not_expose_an_older_offer(self):
+        self.put("budget", "请记住换机预算上限为6000元")
+        self.put("grant", "帮我关注换机报价")
+        self.put("old", "新电脑报价5000元", "2027-01-02T16:00:00+08:00")
+        self.put("new", "新电脑报价5300元")
+        # Simulate a retained but originally unversioned price.
+        self.db.execute("UPDATE pa_mem_facts SET slot='',valid_to=NULL WHERE source_id IN ('old','new')")
+        memory.rebuild(self.db, "a")
+        self.assertIn("低于预算 700 元", self.brief()["text"])
+        memory.invalidate(self.db, "a", "new")
+        self.put("backfill", "新电脑报价4800元", "2027-01-02T19:00:00+08:00")
+        memory.rebuild(self.db, "a")
+        self.assertNotIn("可选下一步", self.brief()["text"])
+        self.put("later", "新电脑报价5500元", "2027-01-03T18:30:00+08:00")
+        self.assertNotIn("可选下一步", self.brief()["text"])
+        self.assertIn("低于预算 500 元", self.brief(now="2027-01-03T19:00:00+08:00")["text"])
+
+    def test_report_uses_only_the_verified_clause_without_the_follow_up_question(self):
+        self.put("finished", "我已经交付了海星项目的计划书。你能帮我检查一下吗？")
+        self.put("second", "我已提交飞鱼项目的计划书。你有什么建议吗？")
+        self.put("synthetic", "我已经完成了结算。仅回复收到。")
+        report = self.brief()
+        self.assertCountEqual(report["sources"], ["finished", "second"])
+        self.assertIn("已完成", report["text"])
+        for denied in ("检查一下", "什么建议", "结算", "收到"):
+            self.assertNotIn(denied, report["text"])
+        self.assertFalse(items.listing(self.db, "a", NOW))
+
     def test_failure_status_without_user_echo_and_native_source(self):
         self.put("failure", "云帆地图上传失败，等待重试", role="assistant", kind="result")
         self.put("native", "已经完成络绎项目评审", kind="native_receipt")

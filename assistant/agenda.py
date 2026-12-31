@@ -48,27 +48,39 @@ def _range(query, now):
     return now, now + timedelta(days=7)
 
 
-def _ref_ok(db, account, source):
+def _ref_ok(db, account, source, now):
     row = db.execute("SELECT conversation_id,text FROM records WHERE account=? AND id=?",
                      (account, source)).fetchone()
-    return bool(row and not sensitive(row[1]) and not memory.forbidden(db, account, row[0], source, row[1]))
+    return bool(row and not sensitive(row[1])
+                and not memory.forbidden(db, account, row[0], source, row[1], as_of=now))
 
 
-def _busy(db, account, start, end, now, project):
+def _busy(db, account, start, end, now, project, confirmed):
     """Include explicitly reported occupancy. A guessed end is never shown as a known time."""
-    records = db.execute("""SELECT w.source,w.start,r.text FROM pa_item_window w JOIN records r
-        ON r.account=w.account AND r.id=w.source WHERE w.account=? AND w.start>=? AND w.start<?
-        ORDER BY w.start LIMIT 32""", (account, start.timestamp(), end.timestamp()))
-    for source, begin, text in records:
+    records = db.execute("""SELECT w.source,w.start,w.stop,r.text,r.created_at
+        FROM pa_item_window w JOIN records r ON r.account=w.account AND r.id=w.source
+        WHERE w.account=? AND w.stop>? AND w.start<? ORDER BY w.start LIMIT 32""", (account, start.timestamp(), end.timestamp()))
+    for source, begin, finish, text, recorded in records:
         label = memory_facets.project(normalize(text))
         if project and project != label:
             continue
         refs = availability.references(db, account, source)
-        if not all(_ref_ok(db, account, ref) for ref in refs):
+        if not all(_ref_ok(db, account, ref, now) for ref in refs):
             continue
         at = datetime.fromtimestamp(begin, now.tzinfo)
         title = (label + "会议") if re.search("会议|开会|有会|评审会|例会", text) else "已告知的占用"
-        yield at, False, title, at.strftime("%m-%d %H:%M") + " 开始", {
+        stamp = at.strftime("%m-%d %H:%M") + " 开始"
+        if at < start:
+            # Meetings with an alert may inherit their stated duration on reschedule.
+            # Unconfirmed one-hour holds are useful to the planner only.
+            if ((source, begin, finish) not in confirmed
+                    and not availability.explicit_interval(text, recorded, begin, finish)):
+                continue
+            until = datetime.fromtimestamp(finish, now.tzinfo)
+            end_format = "%H:%M" if until.date() == at.date() else "%m-%d %H:%M"
+            state = "按计划进行中" if at <= now else "跨日安排"
+            stamp = f"{at:%m-%d %H:%M}–{until.strftime(end_format)} {state}"
+        yield at, False, title, stamp, {
             "id": "window:" + source, "source_id": source, "sources": refs}
 
 
@@ -121,7 +133,13 @@ def combined(db, account, rows, start, stop, now, project=""):
         # appointment itself. Only deduplicate a start already shown on this agenda.
         represented = {item["source_id"] for *_, item in events
                        if (item.get("meeting") or {}).get("phase") == "before"}
-        events.extend(e for e in _busy(db, account, start, stop, now, project)
+        confirmed = set()
+        for row in rows:
+            meeting = row.get("meeting")
+            if meeting and meeting.get("start") and meeting.get("end"):
+                confirmed.add((row["source_id"], instant(meeting["start"]).timestamp(),
+                               instant(meeting["end"]).timestamp()))
+        events.extend(e for e in _busy(db, account, start, stop, now, project, confirmed)
                       if e[-1]["source_id"] not in represented)
     events.sort(key=lambda event: event[:3])
     return events
@@ -146,7 +164,7 @@ def upcoming(db, account, query, at):
             if (item.get("meeting") or {}).get("phase") == "after" or not re.search("开会|会议|评审会", title):
                 continue
         sources = item.get("sources") or [item["source_id"]]
-        if all(_ref_ok(db, account, source) for source in sources):
+        if all(_ref_ok(db, account, source, now) for source in sources):
             result.append({"事项": title, "时间": stamp, "依据": sources[-1]})
             if len(result) >= 5:
                 break

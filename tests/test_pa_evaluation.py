@@ -42,10 +42,31 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(spy.call_args.args[2:4], ("0", "0/0"))
         self.assertEqual(group, "multi-session")
         self.assertEqual(counts, dict(total=1, empty=0, available=1, all_available5=0,
-                                      hit1=1, hit5=1, all5=0, marked_turn=1))
+                                      hit1=1, hit5=1, all5=0, marked_turn=1, complete_marked5=0,
+                                      latest_available=1, latest_marked5=1))
         item["question_date"] = "2026/11/15 (Sun) 10:29"
         _, counts, _ = replay.measure(item, None)
         self.assertEqual((counts["total"], counts["available"], counts["hit5"]), (1, 0, 0))
+        self.assertEqual((counts["latest_available"], counts["latest_marked5"]), (0, 0))
+
+    def test_complete_and_latest_evidence_need_marked_turns_inside_the_five_sessions(self):
+        item = fixture()
+        item["question_date"] = "2026/11/15 (Sun) 11:00"
+        item["haystack_sessions"][1].append(dict(role="user", content="我喜欢种花。"))
+        result = [dict(cid="0", source_id="0/0"), dict(cid="1", source_id="1/1")]
+        with patch.object(replay.memory, "recall", return_value=result):
+            _, c, _ = replay.measure(item, None)
+            self.assertEqual((c["all5"], c["marked_turn"], c["complete_marked5"], c["latest_marked5"]), (1, 1, 0, 0))
+            result.append(dict(cid="1", source_id="1/0"))
+            _, c, _ = replay.measure(item, None)
+            self.assertEqual((c["complete_marked5"], c["latest_marked5"]), (1, 1))
+            for n in range(2, 6):
+                item["haystack_session_ids"].append("noise" + str(n))
+                item["haystack_sessions"].append([dict(role="user", content="照片存好了。")])
+                item["haystack_dates"].append("2026/11/15 (Sun) 09:30")
+                result.insert(1, dict(cid=str(n), source_id=f"{n}/0"))
+            _, c, _ = replay.measure(item, None)
+            self.assertEqual((c["hit1"], c["all5"], c["complete_marked5"], c["latest_marked5"]), (1, 0, 0, 0))
 
     def test_session_hit_is_not_answer_evidence(self):
         item = fixture()

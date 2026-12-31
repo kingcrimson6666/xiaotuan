@@ -1,9 +1,11 @@
 """Shared, bounded recall payload for the active turn and model probes."""
 import json
 import re
+from datetime import datetime
 
 from . import memory_facets
-from .memory_rules import normalize, sanitize, sensitive
+from .memory_rules import normalize, sanitize, sensitive, stamp
+from .scheduling import SHANGHAI
 
 
 def _assignment(fact):
@@ -38,10 +40,16 @@ def compose(facts, rules, receipts=(), schedule=None):
         category="历史资料" if f.get("role") != "assistant" else "助理曾经的回答，不能据此认定实际发生"
         if f.get("kind")=="preference" and f.get("slot","").startswith(("style:","format:")):
             category="已确认的表达偏好"
+        if f.get("kind") == "preference" and f.get("scope") == "会议":
+            category="会议偏好，无法据此确认日程"
         if f.get("slot")=="home":
             category="查询时点有效的用户自述"
         if f.get("slot", "").startswith("lead:"):
             category="查询时点的人员分工"
+        if f.get("slot", "").startswith(("budget-limit", "computer-budget")):
+            category="查询时点的预算上限"
+        if f.get("slot") == "computer-quote":
+            category="查询时点的换机报价"
         if f.get("via"):
             category="按用户说明的人员分工关联，需核对是否同一人"
         if f.get("semantic_only"):
@@ -50,6 +58,8 @@ def compose(facts, rules, receipts=(), schedule=None):
                      "类别":category,"内容":f["text"][:320],"需澄清":bool(f.get("ambiguous"))})
         if f.get("periods"):
             rows[-1]["对应提问中的第几个时段"] = f["periods"]
+        if f.get("follows"):
+            rows[-1]["紧接的购买记录"] = f["follows"]
     data={"证据":rows,"规划限制":[r[:120] for r in rules[:4]]}
     if receipts:
         data["本次事项"] = receipts[:4]
@@ -57,6 +67,19 @@ def compose(facts, rules, receipts=(), schedule=None):
         data["已登记安排"] = schedule
     while len(json.dumps(data,ensure_ascii=False))>2600 and len(rows)>1:
         rows.pop()
+    # A report, its correction and the date it describes can be three different
+    # instants. Don't consume another source's space for optional temporal labels.
+    dated = []
+    for row, f in zip(rows, facts):
+        start = f.get("valid_from")
+        if (f.get("role") == "user" and f.get("slot", "").startswith(
+                ("home", "lead:", "budget-limit", "computer-budget", "computer-quote"))
+                and start is not None and not any(f.get(k) for k in ("via", "semantic_only", "ambiguous", "expires"))
+                and start != stamp(row["核实时间"]).timestamp()):
+            row = {**row, "生效时间": datetime.fromtimestamp(start, SHANGHAI).isoformat(timespec="seconds")}
+        dated.append(row)
+    if len(json.dumps({**data, "证据": dated}, ensure_ascii=False)) <= 2600:
+        data["证据"] = rows = dated
     if rows and not rules and not receipts and schedule is None:
         links = [_assignment(f) for f in facts[:len(rows)]]
         if all(links):

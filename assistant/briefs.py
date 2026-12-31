@@ -3,14 +3,15 @@ import re
 from collections import defaultdict
 from datetime import timedelta
 
-from . import agenda, items, memory
+from . import agenda, items, memory, memory_facets
 from .memory_rules import sanitize
 from .scheduling import instant
 
 LABELS = {"day": "今日简报", "evening": "今日晚报", "week": "本周回顾", "month": "本月回顾",
           "quarter": "本季回顾", "year": "年度回顾"}
-NOISE = re.compile(r"联调|测试编号|核验编号|只(?:需|要)?回复|仅回复|会话回顾 · |今日简报|今日晚报|本周回顾|"
-                   r"年度回顾|本季回顾|本月回顾|^收到[了。！]?$|假设|如果|示例|举例|引用|[?？]")
+_EXCLUDED = re.compile(r"联调|测试编号|核验编号|只(?:需|要)?回复|仅回复|会话回顾 · |今日简报|今日晚报|本周回顾|"
+                       r"年度回顾|本季回顾|本月回顾|^收到[了。！]?$|假设|如果|示例|举例|引用")
+NOISE = re.compile(_EXCLUDED.pattern + r"|[?？]")
 MONEY = re.compile(r"(?:¥|￥)?\s*([1-9]\d{0,8})\s*(?:元|人民币)")
 
 
@@ -41,9 +42,14 @@ def _facts(db, account, start, now):
                              (account, fact["source_id"], fact["cid"])).fetchone()
             if not row or row[1] not in {"message", "history", "result", "native_receipt"}:
                 continue
-            if fact["revision"] == 1 and row[0].strip().startswith(text):
-                text = row[0]
-        if NOISE.search(text) or memory.forbidden(db, account, fact["cid"], fact["source_id"], text):
+            if fact["revision"] == 1:
+                if _EXCLUDED.search(row[0]):
+                    continue
+                # Only expand a truncated answer. An extracted user statement
+                # must not be turned back into the surrounding question or plan.
+                if fact["role"] == "assistant" and len(text) == 2000 and row[0].strip().startswith(text):
+                    text = row[0]
+        if NOISE.search(text) or memory.forbidden(db, account, fact["cid"], fact["source_id"], text, as_of=now):
             continue
         yield fact, text
 
@@ -71,25 +77,38 @@ def _outcome(text, role):
     return None
 
 
-def _comparison(db, account, start, now):
+def _yuan(value):
+    return str(int(value)) if value == int(value) else format(value, ".2f")
+
+
+def _comparison(db, account, start, now, ledger):
     """A local comparison needs an explicit live grant and two eligible user facts."""
     budget = quote = None
     for fact in memory.iter_current(db, account, now):
         text = fact["text"]
-        if (fact["role"] != "user" or NOISE.search(text) or not re.search("换机|电脑|笔记本", text)
-                or memory.forbidden(db, account, fact["cid"], fact["source_id"], text)):
+        if (fact["role"] != "user" or fact["expires"] or NOISE.search(text)
+                or not re.search("换机|电脑|笔记本", text) or instant(fact["at"]) > now
+                or memory.forbidden(db, account, fact["cid"], fact["source_id"], text, as_of=now)):
             continue
-        amounts = MONEY.findall(text)
-        if len(amounts) != 1:
+        figure = memory_facets.computer_price(text)
+        if not figure:
             continue
-        if "预算" in text and not budget:
-            budget = (int(amounts[0]), fact["source_id"])
-        elif "报价" in text and not quote and instant(fact["at"]) >= start:
-            quote = (int(amounts[0]), fact["source_id"])
+        kind, amount = figure
+        # Check the presence and provenance of both original messages. The
+        # eligible, possibly corrected text was validated above. Revalidating
+        # the old text would suppress every correction as a stale source.
+        if ledger and not db.execute("""SELECT 1 FROM records
+                WHERE account=? AND id=? AND conversation_id=? AND role='user'
+                AND kind IN ('message','history')""", (account, fact["source_id"], fact["cid"])).fetchone():
+            return None
+        if kind == "budget" and not budget:
+            budget = (amount, fact["source_id"])
+        elif kind == "quote" and not quote and instant(fact["at"]) >= start:
+            quote = (amount, fact["source_id"])
         if budget and quote:
             delta = budget[0] - quote[0]
-            phrase = f"低于预算 {delta} 元" if delta > 0 else f"高于预算 {-delta} 元" if delta < 0 else "与预算相同"
-            return f"按你提供的换机报价 {quote[0]} 元计算，{phrase}。建议先核对内存规格和保修条件。", [budget[1], quote[1]]
+            phrase = ("低于" if delta > 0 else "高于") + f"预算 {_yuan(abs(delta))} 元" if delta else "与预算相同"
+            return f"按你提供的换机报价 {_yuan(quote[0])} 元计算，{phrase}。建议先核对内存规格和保修条件。", [budget[1], quote[1]]
     return None
 
 
@@ -105,7 +124,7 @@ def generate(db, account, period, now):
             return True
         record = db.execute("SELECT conversation_id, text FROM records WHERE account=? AND id=?",
                             (account, source)).fetchone()
-        return record and not memory.forbidden(db, account, record[0], source, record[1])
+        return record and not memory.forbidden(db, account, record[0], source, record[1], as_of=now)
 
     def add(section, text, sources):
         entry = sections[section].setdefault(text, [])
@@ -135,8 +154,8 @@ def generate(db, account, period, now):
             continue
         if item["kind"] == "comparison":
             if item["status"] == "active":
-                comparison = _comparison(db, account, start, now)
-                if comparison and all(map(visible, comparison[1])):
+                comparison = _comparison(db, account, start, now, ledger)
+                if comparison:
                     add("可选下一步", comparison[0], refs + comparison[1])
             continue
         # Catch-up bookkeeping is not work done in the new report period.

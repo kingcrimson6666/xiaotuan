@@ -238,6 +238,37 @@ class LocalIndexTest(unittest.TestCase):
             bg.close()
             self.assertFalse(bg.search("a", 0, "之前窗边有什么？"))
 
+    def test_cold_cache_allowance_never_spends_the_heap_or_dirty_pages(self):
+        proc, group = self.dir / "proc", self.dir / "groups" / "app"
+        (proc / "self").mkdir(parents=True)
+        group.mkdir(parents=True)
+        (proc / "meminfo").write_text("MemAvailable: 300000 kB\n")
+        (proc / "self/cgroup").write_text("0::/app\n")
+
+        def pressure(*, used=34, high=112, swap="0", **overrides):
+            for key, value in (("current", used), ("max", 144), ("high", high)):
+                (group / ("memory." + key)).write_text(str(value << 20))
+            (group / "memory.swap.max").write_text(swap)
+            stats = dict(anon=18, kernel=2, file=14, inactive_file=9,
+                         shmem=1, file_mapped=1, file_dirty=0, file_writeback=0)
+            stats.update(overrides)
+            (group / "memory.stat").write_text("".join(f"{k} {v << 20}\n" for k, v in stats.items()))
+            return encoder._pressure(starting=True, proc=proc, cgroups=group.parent)
+
+        self.assertFalse(pressure())
+        self.assertTrue(pressure(swap="max"))
+        self.assertTrue(pressure(high=136))
+        self.assertTrue(pressure(file_dirty=3))
+        self.assertTrue(pressure(file_writeback=3))
+        self.assertTrue(pressure(shmem=4))
+        self.assertTrue(pressure(file_mapped=4))
+        self.assertTrue(pressure(anon=24))
+        self.assertTrue(pressure(kernel=7))
+        self.assertTrue(pressure(used=41, file=21))
+        self.assertTrue(pressure(used=37, file=17, high=120))
+        (proc / "meminfo").write_text("MemAvailable: 100000 kB\n")
+        self.assertTrue(pressure())
+
     def test_memory_reservations_are_local_to_the_process_group(self):
         proc, groups = self.dir / "proc", self.dir / "groups"
         (proc / "self").mkdir(parents=True)

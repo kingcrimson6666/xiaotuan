@@ -112,16 +112,25 @@ def measure(example, model):
     gold = set(example["answer_session_ids"])
     if example["question_id"].endswith("_abs") or not gold:
         return "insufficient", dict(total=1, empty=int(not retrieved)), latency
-    evidence = []
+    marked = set()
     for row in result:
         i, j = map(int, row["source_id"].split("/"))
-        evidence.append(bool(sessions[i][j].get("has_answer")))
+        if sessions[i][j].get("has_answer"):
+            marked.add(i)
     available = {ids[i] for i in eligible}
+    # The most recently *recorded* annotated session is only a retrieval
+    # diagnostic. The facts it describes can have earlier effective dates.
+    dated = {i: date(example["haystack_dates"][i]) for i in eligible
+             if ids[i] in gold and any(turn.get("has_answer") for turn in sessions[i])}
+    latest = max(dated.values(), default=None)
+    recent = {i for i in dated if dated[i] == latest}
+    marked5 = {i for i in marked if ids[i] in retrieved}
     counts = dict(total=1, empty=int(not retrieved), available=int(bool(gold & available)),
                   all_available5=int(len(gold) <= 5 and gold <= available),
                   hit1=int(bool(retrieved and retrieved[0] in gold)),
                   hit5=int(bool(gold.intersection(retrieved))), all5=int(gold.issubset(retrieved)),
-                  marked_turn=int(any(evidence)))
+                  marked_turn=int(bool(marked)), complete_marked5=int(gold <= {ids[i] for i in marked5}),
+                  latest_available=int(bool(recent)), latest_marked5=int(bool(recent & marked5)))
     return example["question_type"], counts, latency
 
 

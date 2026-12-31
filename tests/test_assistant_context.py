@@ -34,6 +34,19 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn('"分工":', compose([fact], [], ["保持回执"]))
         self.assertNotIn('"分工":', compose([fact], [], schedule=[]))
 
+    def test_effective_time_is_separate_from_verification_and_never_inferred_for_a_hint(self):
+        from assistant.memory_rules import stamp
+        active = "2026-09-15T00:00:00+08:00"
+        verified = "2026-11-22T11:10:00+08:00"
+        fact = dict(text="春晓项目从9月15日起由小琴负责。", slot="lead:春晓:负责人", role="user",
+                    kind="relationship", source_id="one", at="2026-11-02", verified_at=verified,
+                    valid_from=stamp(active).timestamp())
+        payload = compose([fact], [])
+        row, = json.loads(payload[payload.index("{"):])["证据"]
+        self.assertEqual((row["生效时间"], row["核实时间"], row["分工"]["姓名"]), (active, verified, "小琴"))
+        for change in (dict(ambiguous=True), dict(semantic_only=True), dict(verified_at=active)):
+            self.assertNotIn('"生效时间"', compose([dict(fact, **change)], []))
+
     def test_ascii_owner_casing_and_mixed_history_stay_intact(self):
         fact = dict(text="Atlas项目的对接人是April。", slot="lead:atlas:对接人", role="user",
                     kind="relationship", source_id="link", at="2026-10-01")

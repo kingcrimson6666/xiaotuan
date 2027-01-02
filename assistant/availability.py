@@ -4,7 +4,8 @@ from datetime import timedelta
 
 from . import memory_facets, meetings
 from .memory_rules import normalize
-from .scheduling import WEEKDAY, clock_value, clocks, day_of, duration, instant, wall, zone_for
+from .scheduling import (UNSUPPORTED_DAY, WEEKDAY, clock_value, clocks, day_of, duration, instant,
+                         wall, weekday_date, zone_for)
 
 _BUSY = re.compile(meetings.EVENT.pattern + r"|没空|抽不开身|不在|占用|出差|会面|约见|有约|培训|上课|看诊|就诊|航班")
 _IGNORE = re.compile(r"不出差|不用|没会|没有会|不开会|有空|是否|可能|如果|假设|打算|准备开会|计划开会|别人|[他她]要|[?？]|吗")
@@ -46,14 +47,17 @@ def forget(db, account, source):
 
 
 def _day_range(text, now):
-    days = [day_of(m[0], now) for m in WEEKDAY.finditer(text)]
-    if not days:
+    if UNSUPPORTED_DAY.search(text):
+        return []
+    matches = list(WEEKDAY.finditer(text))
+    if len(matches) < 2:
         day = day_of(text, now)
         return [day] if day else []
-    if len(days) == 2 and re.search(r"(?:[一二三四五六日天])\s*(?:到|至|[-~—])\s*(?:下|本|这)?(?:周|星期)", text):
-        delta = (days[1].date() - days[0].date()).days
-        return [days[0] + timedelta(days=i) for i in range(delta + 1)]
-    return days
+    if len(matches) == 2 and re.fullmatch(r"\s*(?:到|至|[-~—])\s*", text[matches[0].end():matches[1].start()]):
+        first = weekday_date(matches[0], now)
+        last = weekday_date(matches[1], now, first)
+        return [first + timedelta(days=i) for i in range((last.date() - first.date()).days + 1)]
+    return [weekday_date(m, now) for m in matches]
 
 
 def _hour(day, hour):

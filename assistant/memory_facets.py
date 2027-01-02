@@ -3,6 +3,7 @@ import re
 from decimal import Decimal
 
 from .memory_rules import _CALENDAR, normalize, terms
+from .scheduling import CLOCK, clock_value
 
 
 # General domain terms, not answer text. A single cue such as "review" cannot by itself
@@ -203,6 +204,13 @@ def names_meeting(text):
     return bool(_MEETING_KIND.search(text))
 
 
+def single_meeting(text):
+    """Multiple events or multiple asserted occurrences cannot prove one attendance."""
+    kinds = _ACTIVITY.findall(text)
+    return (len(kinds) == 1 and _MEETING_KIND.fullmatch(kinds[0]) is not None
+            and not re.search(r"(?:[2-9二两三四五六七八九十多几]|\d{2,})(?:场|次|回|个)(?:不同的?)?.{0,12}会", text))
+
+
 def attendance_request(query, by_record):
     """Recognize history questions, independently of agenda lookups and reminder commands."""
     # A meeting may merely anchor a different question, e.g. how long a
@@ -232,7 +240,11 @@ def meeting_evidence(text, kinds, by_record, asked):
     if not by_record and _UNCONFIRMED.search(text):
         return False
     subjects = {s[8:] for s in asked if s.startswith("project:")}
-    for part in re.split(r"[,。!;?：:\n]", text):
+    # Remove clocks before splitting on punctuation: "我今天 09:00 参加了"
+    # must stay a single clause. Do not remove people or negation with the time.
+    report = CLOCK.sub("", _CALENDAR.sub("", text))
+    report = re.sub(r"^(?:上午|下午|中午|晚上|早上|凌晨)(?=我)", "", report)
+    for part in re.split(r"[,。!;?：:\n]", report):
         if not any(_MEETING_KIND.search(part) if kind in _GENERAL_MEETING else kind in part for kind in kinds):
             continue
         if subjects and mentioned_project(part) not in subjects:
@@ -241,14 +253,31 @@ def meeting_evidence(text, kinds, by_record, asked):
             continue
         if not by_record and re.search(r"(?:同事|朋友|老板|领导|主管|[他她])(?:说|曾经|也|都|亲自)?(?:参加|出席|参与|去过|开了)", part):
             continue
-        if by_record or _OWN_ATTENDANCE.search(_CALENDAR.sub("", part).replace(" ", "")):
+        if by_record or _OWN_ATTENDANCE.search(part.replace(" ", "")):
             return True
     return False
 
 
 def dated_meeting_key(text):
-    """The caller has resolved the single explicit day. Keep the remaining wording and time."""
-    return _CALENDAR.sub("<day>", text).rstrip("。.! ")
+    """Normalize only a dated event's clock and report wording, never its source."""
+    value = _CALENDAR.sub("", text).replace(" ", "").rstrip("。.! ")
+    matches = list(CLOCK.finditer(value))
+    if len(matches) == 1:
+        try:
+            local = clock_value(matches[0])
+        except ValueError:
+            return value
+        # "我今天下午四点" and "今天16:00我" identify the same start.
+        value = CLOCK.sub("", value)
+        return _ATTEND.sub("参加", value), local
+    return value
+
+
+def count_meetings(query, kinds):
+    """Never turn a mixed activity search, duration or list request into an attendance count."""
+    return (len(kinds) == 1 and bool(_MEETING_KIND.fullmatch(kinds[0]))
+            and bool(re.search(r"(?:几|多少)(?:次|场|回)|(?:一共|总共)多少", query))
+            and not re.search("几天|多少天|多长|多久|多少小时|几小时", query))
 
 
 def ownership(text):

@@ -2,14 +2,15 @@
 import re
 from datetime import datetime, timedelta, timezone
 
-from .scheduling import DATE, NOTIFY, WEEKDAY, clock_value, clocks, day_of, duration, instant, iso, timing, wall, zone_for
+from .scheduling import (DATE, MONTH_DAY, NOTIFY, RELATIVE_DAY, WEEKDAY, clock_value, clocks, day_of,
+                         duration, instant, iso, timing, wall, zone_for)
 
 _AFTER = re.compile(r"会后|散会后|会议结束(?:之)?后|结束(?:之)?后")
 CONFERENCE = re.compile(r"客户会议|评审会|例会|沟通会|讨论会|复盘会|线上会|(?<![这上下本每])周会|汇报会|会议|开会|有会")
 EVENT = re.compile(CONFERENCE.pattern + r"|面试|答辩")
 _MEETING = re.compile(EVENT.pattern + r"|评审")
 RESCHEDULE = re.compile(r"(?:改期|调整|推迟|挪|延|提前|延期|换|更改|改)(?:到|至)|改为|改成")
-_DAY = re.compile("|".join((DATE.pattern, WEEKDAY.pattern, r"后天|明天|明早|明晚|明日|今天|今晚|今日")))
+_DAY = re.compile("|".join((DATE.pattern, MONTH_DAY.pattern, RELATIVE_DAY.pattern)))
 _PERIOD = re.compile(r"上午|下午|早上|早晨|晚上|中午|凌晨|傍晚")
 
 
@@ -129,7 +130,9 @@ _UNCERTAIN_EDIT = re.compile(
 
 def _conflicting_dates(text):
     """An edit must identify a single local day, not two alternatives or an overnight span."""
-    return len(_DAY.findall(text)) > 1 or bool(re.search(r"次日|第二天|隔天|跨天", text))
+    # day_of() checks that an accompanying weekday agrees with the stated date.
+    return (len(_DAY.findall(text)) > 1 or len(WEEKDAY.findall(text)) > 1
+            or bool(re.search(r"次日|第二天|隔天|跨天", text)))
 
 
 def _matches_period(original, when):

@@ -1,7 +1,8 @@
 """One conservative interpretation of reminder controls for both intake paths."""
 import re
 
-from .scheduling import CLOCK, DATE, NOTIFY, WEEKDAY, clock_of, day_of, instant, zone_for
+from .scheduling import (CLOCK, DATE, MONTH_DAY, NOTIFY, RELATIVE_DAY, UNSUPPORTED_DAY, WEEKDAY,
+                         clock_of, day_of, instant, zone_for)
 
 
 _ACTION = re.compile(r"取消|撤销|停止|停掉|暂停|恢复")
@@ -14,7 +15,7 @@ _CONTROL = re.compile(r"(?:提醒|跟进|授权|这件事|该事项|这个任务
 _TARGET = re.compile(r"(?:^请你?|^麻烦你?|^帮我|^以后|^先|^把|^将|暂停|恢复|撤销|取消|停止|停掉|"
                      r"不用了?|不要了?|不需要了?|别再?|无需|不必|再?(?:的?提醒我?|的?跟进)|"
                      r"了(?=[。！]?$)|掉(?=[。！]?$)|一下|[，。！\s])")
-_RELATIVE_DAY = re.compile(r"后天|明天|明早|明晚|明日|今天|今晚|今日")
+_DAYS = (DATE, MONTH_DAY, WEEKDAY, RELATIVE_DAY)
 _REPORTED = re.compile(
     r"(?:[他她您]|对方|同事|老板|家人|老师|(?:^|[，,。 ])(?:小(?!时)|老)[\u4e00-\u9fff]{1,2})(?:刚|曾|已经|总是|会|要|请|让|帮忙)?"
     r"(?:提醒|通知|叫)我|(?:说|让我|让你|告诉我|问我|收到通知)[，,:： ]?.{0,18}(?:提醒|通知|叫)我"
@@ -25,6 +26,27 @@ _REPORTED = re.compile(
 )
 
 
+def starts_with_day(text):
+    """A split grant still needs its own concrete calendar prefix and reminder verb."""
+    clause = re.sub(r"^(?:请|帮我|麻烦你)?\s*", "", text)
+    return (not UNSUPPORTED_DAY.match(clause) and not clause.startswith("每")
+            and any(pattern.match(clause) for pattern in _DAYS))
+
+
+def personal_file_reminder(text):
+    """Only a dated, direct personal alarm whose task ends in a file noun.
+
+    An attachment, quotation, instruction prefix or extra clause cannot match
+    this entire string. This creates no file, tool or external send permission.
+    """
+    return bool(_FILE_ALARM.fullmatch(text.strip()))
+
+
+_DATE_PREFIX = "|".join(pattern.pattern for pattern in _DAYS)
+_FILE_ALARM = re.compile(r"(?:请在|请|在)?(?:" + _DATE_PREFIX + r")\s*" + CLOCK.pattern +
+                         r"\s*(?:提醒我|叫我|通知我)(?:更新|检查|补充|核对|添加|替换|整理)附件[。！!]?")
+
+
 def requested(text):
     """A personal alert never grants permission to notify a different recipient."""
     if not NOTIFY.search(text) or _REPORTED.search(text):
@@ -33,7 +55,10 @@ def requested(text):
         return False
     if re.search(r"叫我", text) and not re.search(
             r"(?:到时|到点|记得|后|钟|点|分|刻|半|时|\d|早上|晚上|明早|叫醒)[，, ]*(?:再)?叫我", text):
-        return False
+        # A fully specified Chinese clock need not end with 分 (“八点二十叫我”).
+        lead = text.partition("叫我")[0].rstrip(" ，,")
+        if not any(match.end() == len(lead) for match in CLOCK.finditer(lead)):
+            return False
     return not re.search(r"[?？]|是否|是不是|要不要", text)
 
 
@@ -56,13 +81,18 @@ def control(text):
 def subject(text):
     """An explicitly named, unmatched reminder must not affect the entire chat."""
     value = _TARGET.sub("", text.split("，", 1)[0])
-    value = _RELATIVE_DAY.sub("", CLOCK.sub("", WEEKDAY.sub("", DATE.sub("", value))))
+    for pattern in (*_DAYS, CLOCK):
+        value = pattern.sub("", value)
+    if value == "的":
+        return ""
     return "" if value in ("这件事", "该事项", "这个任务", "授权", "这个", "这条", "这次") else value
 
 
 def matches_time(item, text, now):
     """Treat an explicit date/time as a constraint even when there is just one title match."""
-    if not any(pattern.search(text) for pattern in (DATE, WEEKDAY, CLOCK, _RELATIVE_DAY)):
+    if UNSUPPORTED_DAY.search(text):
+        return False
+    if not any(pattern.search(text) for pattern in (*_DAYS, CLOCK)):
         return True
     scheduled = (item.get("remind_at") or item.get("exception_at") or
                  (item.get("paused_at") if item["status"] == "paused" else None) or item.get("due_at"))

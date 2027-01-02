@@ -91,6 +91,7 @@ _CALENDAR = re.compile(
     r"(?<!\d)(?:(\d{4}年|去年|前年|今年))?(\d{1,2}|[一二三四五六七八九十]{1,3})月份?"
     r"(?:(\d{1,3}|[一二三四五六七八九十]{1,3})[日号])?|上个?月|本月|这个?月|"
     + "|".join(_DAYS) + "|" + _WEEK.pattern)
+_YEAR = re.compile(r"(?<!\d)\d{4}年|前年|去年|今年|明年|本年度?")
 _RECENT = re.compile(r"(?:过去|最近|近)(\d{1,4}|[一二两三四五六七八九十]{1,3})(天|周|个星期|个月)")
 
 
@@ -169,6 +170,17 @@ def periods(text, at):
             days = count if window[2] == "天" else 7 * count
             start = today - timedelta(days=days - 1)
         intervals.append((start.timestamp(), (today + timedelta(days=1)).timestamp()))
+    if not intervals:
+        # Year-only questions must not become all-time searches. Exact days,
+        # months and rolling windows above retain their narrower interpretation.
+        for match in _YEAR.finditer(text):
+            label = match[0]
+            year = (int(label[:-1]) if label[0].isdigit() else
+                    at.year + {"前年": -2, "去年": -1, "明年": 1}.get(label, 0))
+            first = at.replace(year=year, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+            intervals.append((first.timestamp(), first.replace(year=year + 1).timestamp()))
+            if len(intervals) == 6:
+                break
     return tuple(dict.fromkeys(intervals))
 
 

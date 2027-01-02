@@ -8,7 +8,7 @@ from itertools import islice
 
 from . import agenda, availability, meetings, opportunities, planning, reminder_intent
 from .memory_rules import sanitize
-from .scheduling import (NUMBER, add_months, cadence, clock_of, instant, iso, next_occurrence,
+from .scheduling import (NUMBER, WEEK, add_months, cadence, clock_of, instant, iso, next_occurrence,
                          number, shifted, timing, wall, zone_for)
 
 LIVE = {"active", "waiting"}
@@ -26,7 +26,7 @@ AGREED = re.compile(r"我(?:和|跟|与)([^，。、\s没未不]{1,8}?)(?:说好
 PROMISE = re.compile(r"答应|承诺|我负责|我要交|我会交")
 WAITING = re.compile(r"(?:还没|尚未|没|未)(?:有)?(?:收到|看到|拿到|等到|记录|回复|交付|发来)"
                      r"[^?？。]{0,18}?(?:就|再|请)?(?:问我|提醒我|通知我)")
-CHANGE = re.compile("改到|改为|提前到|延期至|推迟到|改成|挪到|换到|延到")
+CHANGE = re.compile("改到|改为|提前到(?!场|达|家|校|店|岗|公司)|延期至|推迟到|改成|挪到|换到|延到")
 NEGATIVE = re.compile(r"未(?:发给|提交|交付|交给|收到)|没(?:有)?(?:发|交|收到)|还没|[?？]|了吗|不是|不要|别再")
 
 
@@ -168,7 +168,7 @@ def receipts(db, account, cid, query, now):
     from .memory import forbidden
     edit = meetings.is_named_edit(query)
     if (not (edit or reminder_intent.requested(query) or reminder_intent.control(query) or "跟进" in query)
-            or not sanitize(query) or UNTRUSTED.search(query)):
+            or not sanitize(query) or (UNTRUSTED.search(query) and not reminder_intent.personal_file_reminder(query))):
         return []
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pa_input'").fetchone():
         return []
@@ -206,8 +206,14 @@ def receipts(db, account, cid, query, now):
         confirmed = status in LIVE and item["remind_at"]
         state = {"paused": "已暂停", "stopped": "已停止", "cancelled": "已取消",
                  "completed": "已完成", "rejected": "已拒绝"}.get(status)
-        result.append({"状态": "已设置站内提醒" if confirmed else state or item["reason"][:75],
-                       "提醒": item["remind_at"] if confirmed else None, "期限": item["due_at"]})
+        receipt = {"状态": "已设置站内提醒" if confirmed else state or item["reason"][:75],
+                   "提醒": item["remind_at"] if confirmed else None, "期限": item["due_at"]}
+        if confirmed:
+            local = instant(item["remind_at"])
+            receipt["提醒北京时间"] = f"{local:%Y年%m月%d日} 星期{WEEK[local.weekday()]} {local:%H:%M}"
+        elif status == "needs_time":
+            receipt["状态"] = "尚未设置，请确认具体日期、星期和时间"
+        result.append(receipt)
     return result or missing
 
 
@@ -637,8 +643,16 @@ def _create(db, account, cid, source, text, now):
     owner, recipient = _people(text)
     project = _project(text)
     try:
-        due, trigger, day, lead = timing(text, now)
+        # A promise and its conditional follow-up may explicitly name different days.
+        # Only the clause that grants the follow-up can supply its clock.
+        schedule = text
+        if waiting:
+            for clause in re.split(r"[，,。；;]", text):
+                if WAITING.search(clause) and re.search(r"今天|明天|后天|周|星期|[月日号]", clause):
+                    schedule = clause
+                    break
         zone = str(zone_for(text))
+        due, trigger, day, lead = timing(schedule, now, fallback_zone=zone_for(zone))
     except (ValueError, OverflowError):
         due = trigger = day = lead = None
         zone = "待确认"
@@ -673,8 +687,8 @@ def _create(db, account, cid, source, text, now):
                 item["expires_at"] = iso(add_months(now, number(months[1])))
         if waiting:
             item.update(kind="wait", expected=list(dict.fromkeys(re.findall(DELIVERABLE, text))))
-            if not trigger and "后天" in text and "问我" in text:
-                trigger = wall(now + timedelta(days=2), now.hour, now.minute)
+            if day and not trigger and "后天" in text and "问我" in text and not lead:
+                trigger = wall(day, now.hour, now.minute)
             item["scope"].append("ask_once")
         if reminder or goal:
             item["scope"].append("remind")
@@ -817,7 +831,8 @@ def _control(db, account, rows, cid, text, now, action, source=None):
 
 
 def ingest(db, account, cid, source_id, role, text, at):
-    if role != "user" or not isinstance(text, str) or len(text) > 4096 or UNTRUSTED.search(text) or not sanitize(text):
+    if (role != "user" or not isinstance(text, str) or len(text) > 4096 or not sanitize(text)
+            or (UNTRUSTED.search(text) and not reminder_intent.personal_file_reminder(text))):
         return
     text = text.strip()
     now = instant(at)

@@ -308,8 +308,7 @@ def independent_reminder(text, part):
         return False
     parts = _split(text)
     return (1 < len(parts) <= 32 and part.strip() in parts
-            and all(re.match(r"^(?:请|帮我|麻烦你)?(?:明天|明日|后天|今天|今晚|明早|明晚|"
-                             r"(?:下|这|本)?(?:周|星期)[一二三四五六日天]|\d{1,4}[年/-]\S{1,10})", p)
+            and all(reminder_intent.starts_with_day(p)
                     and reminder_intent.requested(p) and not agenda.requested(p)
                     and not reminder_intent.control(p)
                     and not re.search(r"例子|假如|例句|测试|模仿|改写|翻译|指令|并非|不是|无需|代写|原话|提示词", p)

@@ -1,6 +1,7 @@
 """Render saved recap evidence as local, topic-oriented progress notes."""
 import re
 
+from assistant import progress
 from intelligence import EXCERPT_SUFFIX, _BINS, _RECENT_REVISION
 
 
@@ -126,10 +127,23 @@ def _facts(row, title, text):
 def summarize_topics(records):
     topics = {}
     inputs = set()
-    for row in sorted(records, key=lambda r: r.get("order", ("", r["ref"]))):
+    ordered = sorted(records, key=lambda r: r.get("order", ("", r["ref"])))
+    merged = {}
+    handled = set()
+    for project, summary, _, refs in progress.consolidate(
+            (r["ref"], r["text"]) for r in ordered if r["role"] == "用户"):
+        merged[refs[-1]] = project, summary, refs
+        handled.update(refs)
+    for row in ordered:
         text = _clean(row["text"])
         if row["role"] == "用户":
             inputs.add((row.get("cid"), text))
+            if row["ref"] in handled:
+                if row["ref"] in merged:
+                    project, summary, refs = merged[row["ref"]]
+                    entries = topics.setdefault((("project", project), project), [])
+                    entries.extend((summary, ref, None) for ref in refs)
+                continue
         elif row["role"] == "助理":
             echo = re.fullmatch(r"(?:已收到|收到)[：:]\s*(.*)",text,re.S)
             if echo and (_CHAT.fullmatch(echo[1]) or (row.get("cid"),echo[1]) in inputs):

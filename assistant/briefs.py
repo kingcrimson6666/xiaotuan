@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 from datetime import timedelta
 
-from . import agenda, items, memory, memory_facets
+from . import agenda, items, memory, memory_facets, progress
 from .memory_rules import sanitize
 from .scheduling import instant
 
@@ -185,7 +185,15 @@ def generate(db, account, period, now):
         section = {"waiting": "等待他人", "pending": "待确认", "needs_time": "待补时间"}.get(state, "待办")
         add(section, title, refs)
 
-    for fact, text in _facts(db, account, start, now):
+    facts = [(f, text) for f, text in _facts(db, account, start, now) if f["source_id"] not in used]
+    # iter_current breaks equal-time ties newest first. Order reports by the
+    # user's statement time, independent of an earlier effective date.
+    updates = sorted(reversed(facts), key=lambda pair: instant(pair[0]["at"]))
+    for project, summary, section, refs in progress.consolidate(
+            (f["source_id"], text) for f, text in updates if f["role"] == "user"):
+        add(section, project + " · " + summary, refs)
+        used.update(refs)
+    for fact, text in facts:
         if fact["source_id"] in used:
             continue
         outcome = _outcome(text, fact["role"])

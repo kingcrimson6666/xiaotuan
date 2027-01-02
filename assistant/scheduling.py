@@ -8,10 +8,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 SHANGHAI = timezone(timedelta(hours=8), "Asia/Shanghai")
 WEEK = "一二三四五六日"
 NUMBER = r"[零一二两三四五六七八九十\d]{1,3}"
-CLOCK = re.compile(r"(凌晨|早上|早晨|上午|中午|下午|晚上|傍晚|今晚|明晚)?\s*(" + NUMBER +
+CLOCK = re.compile(r"(凌晨|早上|早晨|上午|中午|下午|晚上|傍晚|今晚|明早|明晚)?\s*(" + NUMBER +
                    r")\s*(?:点|时|[:：](?=\s*\d))\s*(半|一刻|三刻|" + NUMBER + r")?(?:分)?")
-DATE = re.compile(r"(?<![\d:：])(?:(\d{4})[-年/])?(\d{1,2})[-月/](\d{1,2})(?:[号日]|(?![\d:：]))")
-WEEKDAY = re.compile(r"(下|本|这|每)?(?:周|星期)([一二三四五六日天])")
+_DATE_PART = r"(?:\d{1,2}|[零〇一二两三四五六七八九十]{1,3})"
+DATE = re.compile(r"(?<![\d:：])(?:(\d{4}|[零〇一二三四五六七八九]{4}|[今明后])\s*[-年/]\s*)?"
+                  rf"({_DATE_PART})\s*[-月/]\s*({_DATE_PART})(?:\s*[号日]|(?![\d:：]))")
+_YEAR = {"今": 0, "明": 1, "后": 2}
+WEEKDAY = re.compile(r"(下下|下|本|这|每)?(?:个)?(?:周(?:星期)?|星期|礼拜)([一二三四五六日天])(?!程)")
+MONTH_DAY = re.compile(r"(下下|下|本|这)个?月\s*(" + NUMBER + r")\s*[号日]")
+RELATIVE_DAY = re.compile(r"大后天|后天|明天|明早|明晚|明日|今天|今晚|今日")
+_DAY_OFFSET = {"大后天": 3, "后天": 2, "明天": 1, "明早": 1, "明晚": 1, "明日": 1}
+_WEEK_OFFSET = {"下下": 2, "下": 1}
+UNSUPPORTED_DAY = re.compile(r"(?:下{3,}|上+)个?(?:周|星期|礼拜|月)|大{2,}后天|昨[天日晚]|前天|去年|前年|农历|阴历|大年[初三]")
 NOTIFY = re.compile(r"提醒(?:我|一下|下|$|[，。 ！])|(?:帮我|请你)提醒|通知我|叫我|别让我忘(?:了|记)?")
 _OFFSET = re.compile(r"(?:UTC|GMT)\s*[+-]\d{1,2}(?::\d{2})?", re.I)
 _DURATION = re.compile(
@@ -34,6 +42,7 @@ def iso(dt):
 
 
 def number(raw):
+    raw = raw.replace("〇", "零")
     if raw.isdigit():
         return int(raw)
     if "十" in raw:
@@ -44,6 +53,8 @@ def number(raw):
 
 def zone_for(text, *, fallback=None):
     named = re.search(r"[A-Za-z]+/[A-Za-z_]+|纽约时间|东京时间|伦敦时间", text)
+    if len(re.findall(r"[A-Za-z]+/[A-Za-z_]+|纽约时间|东京时间|伦敦时间|UTC|GMT", text, re.I)) > 1:
+        raise ValueError("请指定一个时区")
     if named:
         name = {"纽约时间": "America/New_York", "东京时间": "Asia/Tokyo",
                 "伦敦时间": "Europe/London"}.get(named[0], named[0])
@@ -71,22 +82,55 @@ def wall(day, hour, minute):
     return local
 
 
+def weekday_date(match, now, anchor=None):
+    """A bare weekday follows the named week in a range, otherwise use the next occurrence."""
+    prefix = match[1]
+    weekday = WEEK.index(match[2].replace("天", "日"))
+    if anchor is not None and not prefix:
+        return anchor + timedelta(days=(weekday - anchor.weekday()) % 7)
+    delta = weekday - now.weekday() + 7 * _WEEK_OFFSET.get(prefix, 0)
+    if delta < 0 and prefix not in ("本", "这"):
+        delta += 7
+    return now + timedelta(days=delta)
+
+
 def day_of(text, now):
-    match = DATE.search(text)
-    if match:
-        day = now.replace(year=int(match[1] or now.year), month=int(match[2]), day=int(match[3]))
-        if not match[1] and day.date() < now.date():
-            day = day.replace(year=day.year + 1)
-        return day
-    for pattern, days in (("后天", 2), ("明天|明早|明晚|明日", 1), ("今天|今晚|今日", 0)):
-        if re.search(pattern, text):
-            return now + timedelta(days=days)
-    match = WEEKDAY.search(text)
-    if match:
-        delta = WEEK.index(match[2].replace("天", "日")) - now.weekday()
-        if match[1] == "下" or (delta < 0 and match[1] not in ("本", "这")):
-            delta += 7
-        return now + timedelta(days=delta)
+    """Resolve a single date. Never let a valid suffix silently authorize the wrong day."""
+    if UNSUPPORTED_DAY.search(text):
+        raise ValueError("请确认日期")
+    days = []
+    for match in DATE.finditer(text):
+        month, day = number(match[2]), number(match[3])
+        if match[1] in _YEAR:
+            year = now.year + _YEAR[match[1]]
+        elif match[1]:
+            year = number(match[1])
+        else:
+            year = now.year + int((month, day) < (now.month, now.day))
+        days.append(now.replace(year=year, month=month, day=day))
+    for match in MONTH_DAY.finditer(text):
+        month = add_months(now, _WEEK_OFFSET.get(match[1], 0))
+        days.append(month.replace(day=number(match[2])))
+    for match in RELATIVE_DAY.finditer(text):
+        days.append(now + timedelta(days=_DAY_OFFSET.get(match[0], 0)))
+    if len(days) > 1:
+        raise ValueError("请确认具体日期")
+    weekdays = list(WEEKDAY.finditer(text))
+    if len(weekdays) > 1:
+        if (not days and len(weekdays) == 2 and weekdays[0][1] in (None, "每")
+                and "周一到周五" in text.replace("至", "到")):
+            return now
+        raise ValueError("请分别指定各个日期")
+    if weekdays:
+        match, = weekdays
+        if days:
+            if (days[0].weekday() != WEEK.index(match[2].replace("天", "日"))
+                    or (match[1] and weekday_date(match, now).date() != days[0].date())):
+                raise ValueError("日期与星期不一致，请确认")
+        else:
+            days.append(weekday_date(match, now))
+    if days:
+        return days[0]
     if cadence(text) in ("daily", "weekdays"):
         return now
     return None
@@ -94,7 +138,7 @@ def day_of(text, now):
 
 def clocks(text):
     """Keep offsets so the date and the reminder verb can be bound to the right clock."""
-    for pattern in (_OFFSET, DATE, WEEKDAY):
+    for pattern in (_OFFSET, DATE, MONTH_DAY, WEEKDAY):
         text = pattern.sub(lambda m: " " * len(m[0]), text)
     return list(CLOCK.finditer(text))
 
@@ -103,6 +147,10 @@ def clock_value(match, period=None):
     fraction = {"半": 30, "一刻": 15, "三刻": 45}
     hour = number(match[2])
     minute = fraction[match[3]] if match[3] in fraction else number(match[3] or "0")
+    if match[1] in ("凌晨", "早上", "早晨", "明早", "上午") and hour > 12:
+        raise ValueError("时段与时刻不一致")
+    if match[1] in ("晚上", "今晚", "明晚") and hour in (0, 12):
+        raise ValueError("请说明是当天还是次日零点")
     period = match[1] or period
     if period in ("下午", "晚上", "傍晚", "今晚", "明晚") and hour < 12:
         hour += 12
@@ -184,12 +232,38 @@ def _lead(text, now, start):
     return due, shifted(due, rule) if due else None, day, rule
 
 
+def _countdown(text):
+    compact = re.sub(r"\s", "", text)
+    offsets = [match[1] for match in _RELATIVE.finditer(compact) if match[1]]
+    if not offsets:
+        # “过十分钟提醒我” and “十分钟后提醒我” describe the same delay.
+        bare = re.search(r"过(" + _DURATION.pattern + r")(?=提醒|叫我|通知我)", compact)
+        if bare and bare[1]:
+            offsets.append(bare[1])
+    if len(offsets) > 1 or (offsets and re.search(r"或(?:者)?|还是|任选", compact.split("提醒")[0])):
+        raise ValueError("请指定一个倒计时")
+    return duration(offsets[0]) if offsets else None
+
+
+def _alarm_clause(text, verb, found):
+    """Keep dates qualifying the alarm. Dates in the task object are not alternative alarms."""
+    if verb and len(found) == 1 and found[0].end() <= verb.start():
+        task = text[verb.end():].lstrip(" ，,")
+        if (re.match(r"(?:请|帮我|去)?(?:查|看|下载|整理|准备|核对|总结|打印|提交|发送|带|提前)", task)
+                and not re.search(r"通知我|提醒|叫我|或者|改[成到为]|推迟|提前\s*[零一二两三四五六七八九十半\d]", task)
+                and (re.search(r"(?:天|周|月|星期|日)(?:要用|需要|要交|要发|要带)?的", task)
+                     or re.match(r"提前(?:出发|到场|离开|签到|进场|准备)", task))):
+            return text[:verb.start()]
+    return text
+
+
 def timing(text, now, *, fallback_zone=None):
     """Return due, trigger, original local day and relative lead rule."""
     now = now.astimezone(zone_for(text, fallback=fallback_zone))
     verb = NOTIFY.search(text)
-    lead = re.search(r"提前(?!到)|会前(?=\s*[零一二两三四五六七八九十半\d])", text)
     found = clocks(text)
+    text = _alarm_clause(text, verb, found)
+    lead = re.search(r"提前(?!到)|会前(?=\s*[零一二两三四五六七八九十半\d])", text)
     if lead:
         due, trigger, day, rule = _lead(text, now, lead.start())
     elif verb and len(found) > 1:
@@ -197,11 +271,11 @@ def timing(text, now, *, fallback_zone=None):
             raise ValueError("请分别确认各个提醒时间")
         due, trigger, day, rule = _pair(text, now, found, verb)
     else:
-        relative = _RELATIVE.search(re.sub(r"\s", "", text)) if verb else None
-        if relative and relative[1]:
-            if found:
+        relative = _countdown(text) if verb else None
+        if relative is not None:
+            if found or not relative or day_of(text, now):
                 raise ValueError("请确认使用时刻还是倒计时")
-            delta = timedelta(minutes=duration(relative[1]))
+            delta = timedelta(minutes=relative)
             trigger = (now.astimezone(timezone.utc) + delta).astimezone(now.tzinfo)
             return None, trigger, trigger, None
         day = day_of(text, now)
@@ -246,7 +320,7 @@ def cadence(text):
         return "weekdays"
     if re.search(r"每天|每日", text):
         return "daily"
-    if re.search(r"每(?:周|星期)", text):
+    if re.search(r"每个?(?:周|星期|礼拜)", text):
         return "weekly"
     return None
 

@@ -4,15 +4,20 @@ import re
 
 from . import availability, meetings, memory, memory_facets
 from .memory_rules import normalize, sanitize, sensitive
-from .scheduling import day_of, instant
+from .scheduling import (DATE, MONTH_DAY, NUMBER, RELATIVE_DAY, UNSUPPORTED_DAY, WEEKDAY, day_of, instant,
+                         number, weekday_date)
 
-# Match the whole day before its week prefix. In “下周日程”, 日 starts 日程.
-_PREFIX = r"(?:(?:这|下)个?|本)"
-_WEEK = rf"{_PREFIX}(?:周|星期)"
-_WEEKDAY = r"(?:[一二三四五六天]|日(?!程))"
-_WHEN = re.compile(rf"今天|今日|明天|明早|明日|后天|{_PREFIX}周星期{_WEEKDAY}|"
-                   rf"{_WEEK}{_WEEKDAY}|"
-                   rf"(?:周|星期){_WEEKDAY}|{_WEEK}|接下来")
+# Keep "日程" intact in "下周日程". Use the same tokens for booking and reading.
+_PREFIX = r"(?:(?:这|下下|下)个?|本)"
+_WEEK = rf"{_PREFIX}(?:周|星期|礼拜)"
+_WEEKEND = rf"(?:{_PREFIX})?周末"
+_FORWARD = rf"(?:未来|接下来)({NUMBER})天"
+_WHEN = re.compile("|".join((_FORWARD, _WEEKEND, DATE.pattern, MONTH_DAY.pattern, RELATIVE_DAY.pattern,
+                             WEEKDAY.pattern, _WEEK)))
+_PERIOD = re.compile(r"凌晨|早上|上午|中午|下午|傍晚|晚上")
+_HOURS = {"凌晨": (0, 6), "早上": (6, 12), "上午": (6, 12), "中午": (11, 14),
+          "下午": (12, 18), "傍晚": (17, 20), "晚上": (18, 24)}
+_JOIN = re.compile(r"\s*(?:到|至|[-~～—]|和|与|及|、)\s*")
 _MEETING_QUERY = re.compile(r"开会|会议|有会")
 _ASK = re.compile(r"做什么|做啥|干什么|有什么|有哪些|有啥|什么安排|哪几|有没有会|(?:有会(?:议)?|开会)吗|先(?:做|忙|处理)(?:什么|哪个|哪件|哪一|啥)|"
                   r"(?:梳理|看看|列出|列一下|查看|盘点|查一下|整理|告诉我|安排一下).{0,14}(?:待办|日程|安排|提醒|任务|计划)")
@@ -23,7 +28,20 @@ _PLAN_WORDS = re.compile(
     r"请问|请你|麻烦你|帮我|给我|告诉我|列出|列一下|梳理|看看|查看|盘点|查一下|整理|安排一下|提醒我|"
     r"接下来|接着|有哪些|有什么|有啥|哪几|什么|应该|需要|比较好|优先|等待|处理|安排|日程|排期|计划|"
     r"待办|任务|事情|事项|工作|提醒|开会|有没有会(?:议)?|有会(?:议)?|会议|截止|到期|去做|要做|做啥|干啥|"
-    r"[请我还已先做要该需有的都得干忙事个件项场呢啊呀吗吧了下本这到，,。！？?!、\s]")
+    r"[请我还已先做要该需有的都得干忙事个件项场呢啊呀吗吧了下本这到各，,。！？?!、\s]")
+
+
+def _subject(query):
+    """Only allow conjunctions between dates, never erase a person's name."""
+    dates = list(_WHEN.finditer(query))
+    if UNSUPPORTED_DAY.search(query) or len(dates) > 2 or len(_PERIOD.findall(query)) > 1:
+        return None
+    if len(dates) == 2:
+        left, right = dates
+        if not _JOIN.fullmatch(query[left.end():right.start()]):
+            return None
+        query = query[:left.start()] + query[right.end():]
+    return _PERIOD.sub("", _WHEN.sub("", query))
 
 
 def requested(text):
@@ -31,9 +49,12 @@ def requested(text):
     if not isinstance(text, str) or len(text) > 160 or _NOT_PLAN.search(text):
         return False
     if not (_ASK.search(text) and _WHAT.search(text) and
-            (_WHEN.search(text) or re.search(r"我的(?:日程|待办|提醒|任务)|我(?:还)?有(?:哪些|什么)(?:待办|安排|任务)", text))):
+            (_WHEN.search(text) or "接下来" in text or
+             re.search(r"我的(?:日程|待办|提醒|任务)|我(?:还)?有(?:哪些|什么)(?:待办|安排|任务)", text))):
         return False
-    subject = _WHEN.sub("", normalize(text))
+    subject = _subject(normalize(text))
+    if subject is None:
+        return False
     project = memory_facets.project(subject)
     if project:
         subject = subject.replace(project + "项目", "")
@@ -41,19 +62,59 @@ def requested(text):
     return not _PLAN_WORDS.sub("", subject)
 
 
-def _range(query, now):
+def _days(query, midnight):
+    """Half-open local calendar spans. Explicit lists do not include intervening days."""
+    dates = list(_WHEN.finditer(query))
+    if not dates:
+        return [(midnight, midnight + timedelta(days=7))]
+    when = dates[0][0]
+    if len(dates) == 2:
+        second = dates[1][0]
+        join = query[dates[0].end():dates[1].start()].strip()
+        first = day_of(when, midnight)
+        weekday = WEEKDAY.fullmatch(second)
+        last = weekday_date(weekday, midnight, first) if weekday and first else day_of(second, midnight)
+        if not first or not last:
+            raise ValueError("请指定两个具体日期")
+        if join in ("和", "与", "及", "、"):
+            return [(day, day + timedelta(days=1)) for day in sorted({first, last})]
+        if last < first or (last - first).days > 365:
+            raise ValueError("请核对日期范围")
+        return [(first, last + timedelta(days=1))]
+    future = re.fullmatch(_FORWARD, when)
+    if future:
+        count = number(future[1])
+        if not 1 <= count <= 366:
+            raise ValueError("请核对天数")
+        return [(midnight, midnight + timedelta(days=count))]
+    weekend = re.fullmatch(_WEEKEND, when)
+    if weekend or re.fullmatch(_WEEK, when):
+        offset = 14 if when.startswith("下下") else 7 if when.startswith("下") else 0
+        monday = midnight + timedelta(days=offset - midnight.weekday())
+        return [(monday + timedelta(days=5 if weekend else 0), monday + timedelta(days=7))]
+    day = day_of(when, midnight)
+    if day is None:
+        raise ValueError("请确认日期")
+    return [(day, day + timedelta(days=1))]
+
+
+def _ranges(query, now):
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    when = next((w for w in _WHEN.findall(query) if w != "接下来"), "")
-    if re.fullmatch(_WEEK, when):
-        next_monday = midnight + timedelta(days=7 - now.weekday())
-        if when.startswith("下"):
-            return next_monday, next_monday + timedelta(days=7)
-        return now, next_monday
-    day = day_of(when.replace("个", "").replace("周星期", "周"), now)
-    if day:
-        start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        return max(now, start), start + timedelta(days=1)
-    return now, now + timedelta(days=7)
+    period = _PERIOD.search(query)
+    hours = _HOURS[period[0]] if period else None
+    if not hours and re.search("明早|明晚|今晚", query):
+        hours = _HOURS["早上" if "明早" in query else "晚上"]
+    for start, stop in _days(query, midnight):
+        if hours:
+            if (stop - start).days > 31:
+                raise ValueError("请缩短分时查询范围")
+            while start < stop:
+                begin, end = (start + timedelta(hours=n) for n in hours)
+                if end > now:
+                    yield max(begin, now), end
+                start += timedelta(days=1)
+        elif stop > now:
+            yield max(now, start), stop
 
 
 def _ref_ok(db, account, source, now):
@@ -73,7 +134,7 @@ def _busy(db, account, start, end, now, project, confirmed):
     """Include explicitly reported occupancy. A guessed end is never shown as a known time."""
     records = db.execute("""SELECT w.source,w.start,w.stop,r.text,r.created_at
         FROM pa_item_window w JOIN records r ON r.account=w.account AND r.id=w.source
-        WHERE w.account=? AND w.stop>? AND w.start<? ORDER BY w.start LIMIT 32""", (account, start.timestamp(), end.timestamp()))
+        WHERE w.account=? AND w.stop>? AND w.start<? ORDER BY w.start,w.source""", (account, start.timestamp(), end.timestamp()))
     for source, begin, finish, text, recorded in records:
         label = memory_facets.mentioned_project(normalize(text))
         if project and project != label:
@@ -165,22 +226,22 @@ def upcoming(db, account, query, at):
         return None
     from .items import listing
     now = instant(at)
+    query = normalize(query)
     try:
-        start, stop = _range(query, now)
-    except ValueError:
+        spans = list(_ranges(query, now))
+    except (ValueError, OverflowError):
         return None
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='records'").fetchone():
         return None
-    project = memory_facets.project(_WHEN.sub("", normalize(query)))
+    project = memory_facets.project(_subject(query))
+    rows = listing(db, account, now)
     result = []
-    events = combined(db, account, listing(db, account, now), start, stop, now, project)
-    for _, _, title, stamp, item in events:
-        if _MEETING_QUERY.search(query):
-            if (item.get("meeting") or {}).get("phase") == "after" or not meetings.CONFERENCE.search(title):
-                continue
-        sources = item.get("sources") or [item["source_id"]]
-        if all(_ref_ok(db, account, source, now) for source in sources):
-            result.append({"事项": title, "时间": stamp, "依据": sources[-1]})
-            if len(result) >= 5:
-                break
+    for start, stop in spans:
+        for _, _, title, stamp, item in combined(db, account, rows, start, stop, now, project):
+            if _MEETING_QUERY.search(query):
+                if (item.get("meeting") or {}).get("phase") == "after" or not meetings.CONFERENCE.search(title):
+                    continue
+            sources = item.get("sources") or [item["source_id"]]
+            if all(_ref_ok(db, account, source, now) for source in sources):
+                result.append({"事项": title, "时间": stamp, "依据": sources[-1]})
     return result

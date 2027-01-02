@@ -392,6 +392,25 @@ def _candidates(db, account, clock, t, keys, dense, include_answers, *, history=
         row["id"] in dense, weights[row["id"]], row["valid_from"], row["ordinal"]))
 
 
+def _attendance_candidates(db, account, clock, project):
+    """Use authorised ledger rows, not the ranked top-k, for a bounded count."""
+    maximum = 256
+    point = clock.timestamp()
+    # Intersect both postings *before* the cap. Unrelated project notes or meetings
+    # on a different project must not consume the entire counting window.
+    scope = """AND EXISTS (SELECT 1 FROM pa_mem_terms p
+        WHERE p.account=f.account AND p.id=f.id AND p.term=?)""" if project else ""
+    params = ("project:" + project,) if project else ()
+    rows = db.execute(f"""SELECT {_FIELDS}, f.rowid AS ordinal FROM {_JOIN}
+        JOIN pa_mem_terms terms ON terms.account=f.account AND terms.id=f.id
+        WHERE {_CURRENT} AND terms.term='event:meeting' AND s.role='user' AND f.slot='' AND f.expires IS NULL
+          AND (s.blocked=0 OR f.revision>1) AND julianday(s.at)<=julianday(?) {scope}
+        ORDER BY f.rowid DESC LIMIT ?""",
+        (account, point, point, point, clock.isoformat(), *params, maximum + 1)).fetchall()
+    # On overflow, still provide ordinary evidence, but never publish a truncated number.
+    return rows if len(rows) <= maximum else None
+
+
 def _related(db, account, clock, t, query, asked, anchor):
     """Follow exactly one explicit project-to-owner link, and only for the requested topic."""
     owner = memory_facets.ownership(normalize(anchor["text"]))
@@ -596,7 +615,11 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
                  for row in _version_at(db, account, slot, point, clock.timestamp())]
         if not exact:
             return []
-    recalled = (not future and not advice and not exact and not references and not required
+    attendance = None
+    if (meeting and not by_record and not groups and not future and not required and not references
+            and not include_answers and not sensitive(q) and memory_facets.count_meetings(q, meeting)):
+        attendance = _attendance_candidates(db, account, clock, project)
+    recalled = (attendance is None and not future and not advice and not exact and not references and not required
                 and not sensitive(q) and memory_facets.background_allowed(q))
     dense = word_vectors.similar(db, account, q) if recalled else {}
     sentences = _semantic_hints(db, account, q, ranker) if recalled and len(q) <= 112 else {}
@@ -608,8 +631,8 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
     personal = memory_facets.personal_question(q)
     static_hit = _strongest(dense, .47, .10) if not sentences else None
     short = {*dense, *(mid for mid, rev in sentences)}
-    candidates = exact or _candidates(db, account, clock, t, keys, short, include_answers,
-                                      history=snapshots, events=bool(events))
+    candidates = attendance if attendance is not None else exact or _candidates(
+        db, account, clock, t, keys, short, include_answers, history=snapshots, events=bool(events))
     ranked, companions = [], []
     followup_budget = 6
     for row in candidates:
@@ -751,6 +774,20 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
                         extra += 1
                         if extra == 2:
                             break
+    verified = None
+    if attendance is not None and ranked:
+        # Run the same day, actor, type, project, privacy and duplicate checks as
+        # the evidence preview. Only single-day assertions can support a count.
+        distinct = {}
+        for score, item in ranked:
+            key = _duplicate_key(item, "", q, multiple, meeting, by_record)
+            if (not item.get("meeting_day") or item.get("semantic_only")
+                    or not memory_facets.single_meeting(item["text"])):
+                break
+            distinct.setdefault(key, (score, item))
+        else:
+            verified = len(distinct)
+            ranked = list(distinct.values())
     budget = 1200
     texts = set()
     for _, item in ranked:
@@ -781,6 +818,8 @@ def recall(db, account, query, now, limit=6, *, ranker=None, exclude_cid=None):
             chosen.append(price)
         if len(chosen) == min(limit, 40) or budget <= 0:
             break
+    if chosen and verified:
+        chosen[0]["verified_attendance"] = verified
     return chosen
 
 
